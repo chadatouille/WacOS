@@ -307,7 +307,10 @@ void encaixe::Start() {
                                  WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, shell::inst, nullptr);
         if (g_prev) apps::ours.push_back(g_prev);
     }
-    if (Enabled()) SilenceWindows();
+    // Com o nosso encaixe, e também com o "Ajustar janelas" desligado nos Ajustes do Windows (sem encaixe nenhum):
+    // o Windows não encaixa, mas uma janela maximizada continua saindo do lugar ao ser arrastada pela barra de título
+    // (com o mestre desligado ela ficava presa). Só o modo "Usar o encaixe do Windows" deixa o Windows como está.
+    if (!UseWindowsSnap()) SilenceWindows();
     else if (UseWindowsSnap() && WindowsSnapOn()) {  // devolve o do Windows (pode ter ficado desligado de uma sessão fechada à força)
         BOOL cur = TRUE; SystemParametersInfoW(SPI_GETWINARRANGING, 0, &cur, 0);
         if (!cur) SystemParametersInfoW(SPI_SETWINARRANGING, TRUE, nullptr, 0);

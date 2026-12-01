@@ -975,6 +975,7 @@ float HeadH() { return Notch() ? g_barPt : 28.f; }   // cabeçalho das abas (no 
 float TopOff() { return Notch() ? 0.f : std::max(0.f, (g_barPt - PILL_H) / 2); }
 
 bool MesaVisivel();
+extern std::wstring g_mesaFrente;
 Mode Want() {
     if (!g_on && g_temp && !g_full) return g_openOn ? M_OPEN : M_HIDDEN;  // ligada só para o arrasto (g_faixa)
     if (!g_on || g_full) return M_HIDDEN;
@@ -2240,6 +2241,15 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 perto = p.x >= cx - half && p.x <= cx + half && p.y >= mi.rcMonitor.top && p.y < mi.rcMonitor.top + alto;
             }
             bool mesa = g_m.playing && MesaVisivel();
+            {   // diagnóstico (só quando muda): mídia tocando? mesa à vista? quem tapa
+                static int ultimo = -1;
+                int agora = (g_m.has ? 1 : 0) | (g_m.playing ? 2 : 0) | (g_m.has && MesaVisivel() ? 4 : 0);
+                if (agora != ultimo) {
+                    ultimo = agora;
+                    Log(L"ilha: mídia %ls, mesa %ls%ls%ls", g_m.playing ? L"tocando" : g_m.has ? L"pausada" : L"nenhuma",
+                        agora & 4 ? L"à vista" : L"tapada", g_mesaFrente.empty() ? L"" : L" por ", g_mesaFrente.c_str());
+                }
+            }
             if (perto != g_near || mesa != g_mesaMidia) {
                 if (mesa && !g_mesaMidia && !g_openOn) g_tab = TAB_HOME;  // abre na aba da mídia
                 g_near = perto; g_mesaMidia = mesa; Update();
@@ -2569,7 +2579,14 @@ bool FullOnPrimary() {
 
 // A mesa está à vista no monitor da ilha: descendo a ordem das janelas, chega-se à mesa antes de qualquer janela de
 // app que ocupe um bom pedaço da tela (minimizadas, escondidas, as nossas e avisos pequenos não contam).
+std::wstring g_mesaFrente;  // diagnóstico: a janela que tapava a mesa na última olhada
 bool MesaVisivel() {
+    g_mesaFrente.clear();
+    {   // clicou na mesa (ela é a janela da frente): à vista, mesmo com janelas atrás dos ícones
+        wchar_t fc[64] = {};
+        if (HWND fg = GetForegroundWindow()) GetClassNameW(fg, fc, 64);
+        if (mesa::IsDeskClass(fc) || !wcscmp(fc, L"SequoiaMesa")) return true;
+    }
     MONITORINFO mi{ sizeof(mi) };
     if (!GetMonitorInfoW(MonitorFromWindow(g_wnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return false;
     const RECT& m = mi.rcMonitor;
@@ -2586,6 +2603,7 @@ bool MesaVisivel() {
         RECT r, x;
         if (!GetWindowRect(h, &r) || !IntersectRect(&x, &r, &m)) continue;
         if ((x.right - x.left) * (x.bottom - x.top) < monArea / 6) continue;
+        g_mesaFrente = cls;
         return false;  // um app na frente
     }
     return true;

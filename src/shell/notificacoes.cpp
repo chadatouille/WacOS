@@ -1865,11 +1865,12 @@ void BannerShowNote(const Note& n) {
         Note nn = n;
         if (ilha::Notificacao(n.app, n.title, n.body,
                               [gr](ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F r) { DrawIcon(dc, br, gr, r); },
-                              [nn] { OpenApp(nn); })) { Log(L"notificação na ilha: %ls", n.app.c_str()); return; }
+                              [nn] { OpenApp(nn); })) Log(L"notificação na ilha: %ls", n.app.c_str());  // e também o banner do canto
     }
     // avisos dos nossos apps (ChecarAvisos: aumid na pasta do WacOS) aparecem mesmo sem os banners do Mac
     bool nosso = !n.aumid.empty() && n.aumid.rfind(shell::dir + L"\\", 0) == 0;
     // a ilha ligada recusou (escondida por tela cheia): o banner aparece mesmo com os banners do Mac desligados
+    // a ilha ligada não tira o banner do canto: a notificação aparece nos dois (pedido do usuário: sempre no canto)
     if (g_open || g_closing || (!BannersOn() && !nosso && !ilha::On()) || !g_bwnd) return;
     bool first = g_bans.empty();
     Ban b;
