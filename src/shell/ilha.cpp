@@ -116,7 +116,6 @@ Style g_style = S_NOTCH;
 float g_barPt = 24;          // altura da barra de menus (pt)
 bool g_auto = false;         // ilha_auto_ocultar=1 (notch): escondido até o ponteiro chegar perto, um aviso ou o Caps Lock
 bool g_near = false;         // o ponteiro está perto do notch (TM_NEAR)
-bool g_mesaMidia = false;    // auto-ocultar: tem mídia tocando e a mesa está à vista (sem app na frente) -> fica visível
 bool g_grande = false;       // ilha_grande=1: notch maior
 float NotchW() { return g_grande ? 250.f : NOTCH_W; }
 float NotchH() { return g_grande ? g_barPt + 8.f : g_barPt; }
@@ -974,19 +973,14 @@ D2D1_RECT_F Ancora(float w, float h, float top) {
 float HeadH() { return Notch() ? g_barPt : 28.f; }   // cabeçalho das abas (no notch, a própria altura da barra)
 float TopOff() { return Notch() ? 0.f : std::max(0.f, (g_barPt - PILL_H) / 2); }
 
-bool MesaVisivel();
-extern std::wstring g_mesaFrente;
 Mode Want() {
     if (!g_on && g_temp && !g_full) return g_openOn ? M_OPEN : M_HIDDEN;  // ligada só para o arrasto (g_faixa)
     if (!g_on || g_full) return M_HIDDEN;
     if (g_peekOn) return M_PEEK;
     if (g_hudOn) return M_HUD;
     if (g_openOn) return M_OPEN;
-    // auto-ocultar: vídeo/música tocando com a mesa à vista -> o painel aberto (capa e controles); some quando um app vem
-    if (AutoOcultar() && g_mesaMidia && ShowsMedia() && !g_tRun) return M_OPEN;
     // auto-ocultar (notch): fora um aviso, o Caps Lock/volume (HUD) ou a câmera/microfone, só aparece com o ponteiro perto
-    // ...ou com um vídeo/música tocando enquanto a mesa está à vista (num app, volta a se esconder)
-    if (AutoOcultar() && !g_near && !g_hoverIn && !g_dragIn && !g_priv && !g_mesaMidia) return M_HIDDEN;
+    if (AutoOcultar() && !g_near && !g_hoverIn && !g_dragIn && !g_priv) return M_HIDDEN;
     if (ShowsMedia()) return M_MEDIA;
     if (g_tRun) return M_TIMER;
     if (g_style == S_AVISO && !g_priv) return M_HIDDEN;
@@ -2240,20 +2234,7 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 int half = (int)std::lround((NotchW() / 2 + 60) * sc), alto = (int)std::lround((NotchH() + 18) * sc);
                 perto = p.x >= cx - half && p.x <= cx + half && p.y >= mi.rcMonitor.top && p.y < mi.rcMonitor.top + alto;
             }
-            bool mesa = g_m.playing && MesaVisivel();
-            {   // diagnóstico (só quando muda): mídia tocando? mesa à vista? quem tapa
-                static int ultimo = -1;
-                int agora = (g_m.has ? 1 : 0) | (g_m.playing ? 2 : 0) | (g_m.has && MesaVisivel() ? 4 : 0);
-                if (agora != ultimo) {
-                    ultimo = agora;
-                    Log(L"ilha: mídia %ls, mesa %ls%ls%ls", g_m.playing ? L"tocando" : g_m.has ? L"pausada" : L"nenhuma",
-                        agora & 4 ? L"à vista" : L"tapada", g_mesaFrente.empty() ? L"" : L" por ", g_mesaFrente.c_str());
-                }
-            }
-            if (perto != g_near || mesa != g_mesaMidia) {
-                if (mesa && !g_mesaMidia && !g_openOn) g_tab = TAB_HOME;  // abre na aba da mídia
-                g_near = perto; g_mesaMidia = mesa; Update();
-            }
+            if (perto != g_near) { g_near = perto; Update(); }
             break;
         }
         case TM_ARRASTO: {  // botão apertado: andou um pouco (arrasto) e ainda está apertado? A faixa espera o arquivo no topo
@@ -2575,38 +2556,6 @@ bool FullOnPrimary() {
         return false;  // uma janela normal na frente: quem está em tela cheia (se houver) ficou atrás
     }
     return false;
-}
-
-// A mesa está à vista no monitor da ilha: descendo a ordem das janelas, chega-se à mesa antes de qualquer janela de
-// app que ocupe um bom pedaço da tela (minimizadas, escondidas, as nossas e avisos pequenos não contam).
-std::wstring g_mesaFrente;  // diagnóstico: a janela que tapava a mesa na última olhada
-bool MesaVisivel() {
-    g_mesaFrente.clear();
-    {   // clicou na mesa (ela é a janela da frente): à vista, mesmo com janelas atrás dos ícones
-        wchar_t fc[64] = {};
-        if (HWND fg = GetForegroundWindow()) GetClassNameW(fg, fc, 64);
-        if (mesa::IsDeskClass(fc) || !wcscmp(fc, L"SequoiaMesa")) return true;
-    }
-    MONITORINFO mi{ sizeof(mi) };
-    if (!GetMonitorInfoW(MonitorFromWindow(g_wnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return false;
-    const RECT& m = mi.rcMonitor;
-    const LONG monArea = (m.right - m.left) * (m.bottom - m.top);
-    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
-        if (!IsWindowVisible(h) || IsIconic(h) || shell::Nossa(h)) continue;
-        BOOL cloaked = FALSE;
-        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
-        LONG ex = GetWindowLongW(h, GWL_EXSTYLE);
-        if ((ex & WS_EX_TRANSPARENT) || (ex & WS_EX_NOACTIVATE) || ((ex & WS_EX_TOOLWINDOW) && (ex & WS_EX_LAYERED))) continue;
-        wchar_t cls[64] = {}; GetClassNameW(h, cls, 64);
-        if (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")) continue;
-        if (mesa::IsDeskClass(cls)) return true;
-        RECT r, x;
-        if (!GetWindowRect(h, &r) || !IntersectRect(&x, &r, &m)) continue;
-        if ((x.right - x.left) * (x.bottom - x.top) < monArea / 6) continue;
-        g_mesaFrente = cls;
-        return false;  // um app na frente
-    }
-    return true;
 }
 
 void ApplyFull(bool on) {
