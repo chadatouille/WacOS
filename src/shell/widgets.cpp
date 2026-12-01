@@ -9,6 +9,7 @@
 #include "../comum/temperatura.h"
 #include "../comum/fonte_cjk.h" // a reserva para coreano, japonês e chinês
 #include "../comum/cidade_padrao.h"
+#include "iphone.h"
 #include "../menu/context_menu.h"
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -891,6 +892,20 @@ void BatteryThread() {
                         return b.kind != L"pc" && (StrStrIW(h.name.c_str(), b.name.c_str()) || StrStrIW(b.name.c_str(), h.name.c_str())); }), list.end());
                     list.push_back(h);
                 }
+            }
+            // iPhone pelo serviço da Apple (cabo ou "Sincronizar via Wi-Fi"). No Wi-Fi ele some quando dorme: o último
+            // nível lido continua na lista por até 6 horas
+            static std::map<std::wstring, std::pair<Bat, ULONGLONG>> ultimoIphone;
+            for (auto& ip : iphone::Ler()) {
+                Bat b; b.name = ip.nome; b.kind = L"phone"; b.pct = ip.pct; b.charging = ip.carregando;
+                ultimoIphone[ip.nome] = { b, GetTickCount64() };
+            }
+            for (auto it = ultimoIphone.begin(); it != ultimoIphone.end();) {
+                if (GetTickCount64() - it->second.second > 6ull * 3600 * 1000) { it = ultimoIphone.erase(it); continue; }
+                const std::wstring& nm = it->first;  // o mesmo iPhone pareado por Bluetooth: fica só este
+                list.erase(std::remove_if(list.begin(), list.end(), [&](const Bat& b) { return b.kind != L"pc" && StrStrIW(b.name.c_str(), nm.c_str()); }), list.end());
+                list.push_back(it->second.first);
+                ++it;
             }
             static size_t lastN = (size_t)-1;
             if (list.size() != lastN) { lastN = list.size(); Log(L"baterias: %zu aparelhos (BatteryHub %ls)", list.size(), exe.empty() ? L"não encontrado" : L"ok"); }
