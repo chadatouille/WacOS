@@ -1846,3 +1846,5 @@
 { L"Mostrar na Pasta", L"Show in Folder" },
 { L"Tamanho da ilha", L"Island size" },
 { L"Muito grande", L"Very large" },
+{ L"Baterias", L"Batteries" },
+{ L"Nenhum aparelho", L"No devices" },

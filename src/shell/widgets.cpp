@@ -14,6 +14,8 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <winhttp.h>
+#include <setupapi.h>  // widget Baterias: o nível que o Bluetooth guarda em cada aparelho
+#include <shlwapi.h>
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -23,6 +25,8 @@
 #include <atomic>
 #include "../comum/idioma.h"
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "setupapi.lib")
+#pragma comment(lib, "shlwapi.lib")
 
 namespace {
 
@@ -31,7 +35,7 @@ inline float WidgetRadius() { return liquid::On() ? 26.f : RADIUS_SEQ; }  // Tah
 const UINT WM_WX_READY = WM_APP + 60;
 const float PI = 3.14159265f;
 
-enum Kind { K_WORLD, K_WEATHER, K_CLOCK, K_CALENDAR, K_SUN };
+enum Kind { K_WORLD, K_WEATHER, K_CLOCK, K_CALENDAR, K_SUN, K_BATTERY };
 struct Widget {
     Kind kind; const wchar_t* id; const wchar_t* name; float w, h;
     HWND wnd = nullptr, back = nullptr;
@@ -664,6 +668,248 @@ void PaintSun(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeStyle
     }
 }
 
+// ---------------------------------------------------------------- baterias
+// Widget Baterias (como o do macOS): o nível dos aparelhos sem fio. Duas fontes, numa thread, a cada minuto:
+//  - o batteryhub-json do BatteryHub (github.com/ferloom/Wireless-Device-Battery-Monitor, GPL-3.0), um programa à parte
+//    que lê ~200 marcas (Logitech, Razer, SteelSeries, HyperX, manetes, fones...) e imprime um JSON; é procurado na
+//    pasta do WacOS e na do BatteryHub. Só é executado, nada do código dele vem para cá;
+//  - o próprio Windows: o nível que a pilha Bluetooth guarda no aparelho (fones, manetes) e a bateria do PC.
+struct Bat { std::wstring name, kind; int pct = -1; bool charging = false; };
+std::mutex g_batMx;
+std::vector<Bat> g_bats;
+bool g_batOk = false;  // já leu uma vez
+const UINT WM_BAT_READY = WM_APP + 63;
+
+std::wstring BatteryHubExe() {
+    std::wstring a = shell::dir + L"\\batteryhub-json.exe";
+    if (GetFileAttributesW(a.c_str()) != INVALID_FILE_ATTRIBUTES) return a;
+    wchar_t la[MAX_PATH]; DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
+    if (n && n < MAX_PATH) {
+        std::wstring b = std::wstring(la) + L"\\Programs\\BatteryHub\\Taskbar\\batteryhub-json.exe";
+        if (GetFileAttributesW(b.c_str()) != INVALID_FILE_ATTRIBUTES) return b;
+    }
+    return L"";
+}
+
+// roda o programa escondido e devolve a saída (UTF-8); desiste em 25 s
+std::string RunCapture(const std::wstring& exe) {
+    SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return "";
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{ sizeof(si) }; si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = wr; si.hStdError = wr;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"\"" + exe + L"\"";
+    std::wstring dir = exe.substr(0, exe.find_last_of(L'\\'));
+    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, dir.c_str(), &si, &pi);
+    CloseHandle(wr);
+    std::string out;
+    if (ok) {
+        DWORD t0 = GetTickCount();
+        char buf[4096];
+        for (;;) {
+            DWORD avail = 0;
+            if (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
+                DWORD got = 0;
+                if (!ReadFile(rd, buf, std::min<DWORD>(avail, sizeof(buf)), &got, nullptr) || !got) break;
+                out.append(buf, got);
+                if (out.size() > 512 * 1024) break;
+                continue;
+            }
+            if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
+                DWORD got = 0;  // o que sobrou no cano
+                while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail && ReadFile(rd, buf, std::min<DWORD>(avail, sizeof(buf)), &got, nullptr) && got) out.append(buf, got);
+                break;
+            }
+            if (GetTickCount() - t0 > 25000) { TerminateProcess(pi.hProcess, 1); Log(L"baterias: batteryhub-json demorou demais"); break; }
+        }
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+    CloseHandle(rd);
+    return out;
+}
+
+std::wstring FromUtf8(const std::string& s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n > 0 ? n : 0, L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+// a lista do batteryhub-json: [{"name":"...","kind":"mouse","percent":80,"charging":false,"connected":true,...},...]
+// (objetos planos: basta ler pares chave/valor de texto, número e true/false)
+std::vector<Bat> ParseBatteryHub(const std::string& j) {
+    std::vector<Bat> out;
+    size_t i = 0;
+    auto str = [&](std::string& v) {  // i no '"'
+        v.clear();
+        for (i++; i < j.size() && j[i] != '"'; i++) {
+            if (j[i] == '\\' && i + 1 < j.size()) {
+                char e = j[++i];
+                if (e == 'n') v += '\n'; else if (e == 't') v += '\t'; else if (e == 'u' && i + 4 < j.size()) i += 4; else v += e;
+            } else v += j[i];
+        }
+        i++;
+    };
+    while ((i = j.find('{', i)) != std::string::npos) {
+        Bat b; bool connected = true, asleep = false;
+        i++;
+        while (i < j.size() && j[i] != '}') {
+            while (i < j.size() && (j[i] == ' ' || j[i] == ',' || j[i] == '\n' || j[i] == '\r')) i++;
+            if (i >= j.size() || j[i] != '"') { if (i < j.size() && j[i] != '}') i++; continue; }
+            std::string key, sv; str(key);
+            while (i < j.size() && (j[i] == ' ' || j[i] == ':')) i++;
+            if (i < j.size() && j[i] == '"') {
+                str(sv);
+                if (key == "name") b.name = FromUtf8(sv); else if (key == "kind") b.kind = FromUtf8(sv);
+            } else {
+                size_t e = j.find_first_of(",}", i);
+                std::string raw = j.substr(i, e == std::string::npos ? std::string::npos : e - i);
+                i = e == std::string::npos ? j.size() : e;
+                bool tru = raw.find("true") != std::string::npos;
+                if (key == "percent") b.pct = atoi(raw.c_str());
+                else if (key == "charging") b.charging = tru;
+                else if (key == "connected") connected = tru;
+                else if (key == "asleep") asleep = tru;
+            }
+        }
+        if (!b.name.empty() && b.pct >= 0 && b.pct <= 100 && (connected || asleep)) out.push_back(b);
+    }
+    return out;
+}
+
+// o nível que o Bluetooth guarda em cada aparelho: {104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2 (um byte de 0 a 100)
+std::vector<Bat> WindowsBatteries() {
+    std::vector<Bat> out;
+    static const DEVPROPKEY batKey = { { 0x104EA319, 0x6EE2, 0x4701, { 0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5 } }, 2 };
+    static const DEVPROPKEY nameKey = { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };  // FriendlyName
+    HDEVINFO set = SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (set != INVALID_HANDLE_VALUE) {
+        SP_DEVINFO_DATA d{ sizeof(d) };
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &d); i++) {
+            DEVPROPTYPE t = 0; BYTE v = 0; DWORD sz = 0;
+            if (!SetupDiGetDevicePropertyW(set, &d, &batKey, &t, &v, sizeof(v), &sz, 0) || t != DEVPROP_TYPE_BYTE || v > 100) continue;
+            wchar_t name[256] = {};
+            if (!SetupDiGetDevicePropertyW(set, &d, &nameKey, &t, (BYTE*)name, sizeof(name), &sz, 0) || !name[0]) continue;
+            std::wstring n = name;
+            for (auto suf : { L" Hands-Free AG", L" Hands-Free", L" Stereo", L" Avrcp Transport", L" Transport Avrcp" })  // o mesmo fone em várias "partes"
+                if (n.size() > wcslen(suf) && !_wcsicmp(n.c_str() + n.size() - wcslen(suf), suf)) n.resize(n.size() - wcslen(suf));
+            bool dup = false;
+            for (auto& b : out) if (!_wcsicmp(b.name.c_str(), n.c_str())) { dup = true; b.pct = std::max(b.pct, (int)v); }
+            if (!dup) out.push_back({ n, L"headset", (int)v, false });
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    SYSTEM_POWER_STATUS ps{};
+    if (GetSystemPowerStatus(&ps) && !(ps.BatteryFlag & 128) && ps.BatteryLifePercent <= 100)
+        out.insert(out.begin(), { Tr(L"Este PC"), L"pc", (int)ps.BatteryLifePercent, ps.ACLineStatus == 1 && ps.BatteryLifePercent < 100 });
+    return out;
+}
+
+void BatteryThread() {
+    for (;;) {
+        bool on = false;
+        for (auto& w : g_w) if (w.kind == K_BATTERY && w.on) on = true;
+        if (on) {
+            std::vector<Bat> list = WindowsBatteries();
+            std::wstring exe = BatteryHubExe();
+            if (!exe.empty()) {
+                auto hub = ParseBatteryHub(RunCapture(exe));
+                for (auto& h : hub) {  // o mesmo aparelho visto pelo Windows e pelo BatteryHub: fica o do BatteryHub (sabe se carrega)
+                    list.erase(std::remove_if(list.begin(), list.end(), [&](const Bat& b) {
+                        return b.kind != L"pc" && (StrStrIW(h.name.c_str(), b.name.c_str()) || StrStrIW(b.name.c_str(), h.name.c_str())); }), list.end());
+                    list.push_back(h);
+                }
+            }
+            static size_t lastN = (size_t)-1;
+            if (list.size() != lastN) { lastN = list.size(); Log(L"baterias: %zu aparelhos (BatteryHub %ls)", list.size(), exe.empty() ? L"não encontrado" : L"ok"); }
+            { std::lock_guard<std::mutex> lk(g_batMx); g_bats = std::move(list); g_batOk = true; }
+            PostMessageW(g_timer, WM_BAT_READY, 0, 0);
+        }
+        Sleep(on ? 60000 : 5000);
+    }
+}
+
+// glifos da Segoe Fluent Icons (Segoe MDL2 Assets no Windows 10) por tipo de aparelho
+wchar_t BatGlyph(const std::wstring& k) {
+    return k == L"mouse" ? 0xE962 : k == L"keyboard" ? 0xE765 : k == L"gamepad" ? 0xE7FC : k == L"phone" ? 0xE8EA : k == L"pc" ? 0xE7F8 : 0xE7F6;
+}
+void Glyph(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, wchar_t g, float size, D2D1_RECT_F r, D2D1_COLOR_F c) {
+    IDWriteTextFormat* tf = nullptr;
+    if (FAILED(ui::dw->CreateTextFormat(L"Segoe Fluent Icons", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", &tf)) &&
+        FAILED(ui::dw->CreateTextFormat(L"Segoe MDL2 Assets", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", &tf))) return;
+    tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    br->SetColor(c);
+    wchar_t s[2] = { g, 0 };
+    dc->DrawText(s, 1, tf, r, br, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    tf->Release();
+}
+// cor do nível: verde carregando, vermelho até 10 %, laranja até 20 %, senão a do texto
+D2D1_COLOR_F BatColor(const Bat& b, bool dark) {
+    if (b.charging) return C(0.20f, 0.84f, 0.29f);
+    if (b.pct <= 10) return RED;
+    if (b.pct <= 20) return ORANGE;
+    return dark ? WHITE : C(0, 0, 0, 0.8f);
+}
+
+void PaintBattery(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeStyle* st, float w, float h, bool dark) {
+    std::vector<Bat> list; bool ok;
+    { std::lock_guard<std::mutex> lk(g_batMx); list = g_bats; ok = g_batOk; }
+    if (!dark) { br->SetColor(WHITE); dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0, 0, w, h), WidgetRadius(), WidgetRadius()), br); }
+    D2D1_COLOR_F ink = dark ? WHITE : C(0, 0, 0, 0.85f), sub = dark ? C(1, 1, 1, 0.55f) : C(0, 0, 0, 0.45f), track = dark ? C(1, 1, 1, 0.16f) : C(0, 0, 0, 0.10f);
+    if (list.empty()) {
+        Glyph(dc, br, 0xEBA7, 30, D2D1::RectF(0, h / 2 - 44, w, h / 2 - 4), sub);
+        Txt(dc, br, ok ? Tr(L"Nenhum aparelho") : Tr(L"Procurando…"), 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(8, h / 2, w - 8, h / 2 + 20), sub);
+        return;
+    }
+    if (w < SMALL + 1) {  // pequeno: até quatro anéis, dois por linha (um só: o anel grande com o nome)
+        size_t n = std::min<size_t>(list.size(), 4);
+        float cw = n == 1 ? w : w / 2, ch = n <= 2 && n > 1 ? h : n == 1 ? h : h / 2, R = n == 1 ? 40.f : 24.f;
+        for (size_t i = 0; i < n; i++) {
+            const Bat& b = list[i];
+            float cx = n == 1 ? w / 2 : cw * (i % 2) + cw / 2, cy = (n == 1 ? h / 2 - 12 : n == 2 ? h / 2 - 10 : ch * (i / 2) + ch / 2 - 6);
+            br->SetColor(track); dc->DrawEllipse(D2D1::Ellipse({ cx, cy }, R, R), br, n == 1 ? 6.f : 4.f);
+            ID2D1Factory* f = nullptr; dc->GetFactory(&f);
+            ID2D1PathGeometry* arc = nullptr;
+            if (f && b.pct > 0 && SUCCEEDED(f->CreatePathGeometry(&arc))) {  // o arco do nível, de cima, no sentido do relógio
+                ID2D1GeometrySink* s = nullptr; arc->Open(&s);
+                float a = 2 * PI * std::min(b.pct, 99) / 100.f;
+                s->BeginFigure({ cx, cy - R }, D2D1_FIGURE_BEGIN_HOLLOW);
+                s->AddArc(D2D1::ArcSegment({ cx + R * std::sin(a), cy - R * std::cos(a) }, D2D1::SizeF(R, R), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, a > PI ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
+                br->SetColor(BatColor(b, dark).r > 0.9f && BatColor(b, dark).g > 0.9f ? C(0.20f, 0.84f, 0.29f) : BatColor(b, dark));
+                dc->DrawGeometry(arc, br, n == 1 ? 6.f : 4.f, st);
+                arc->Release();
+            }
+            if (f) f->Release();
+            Glyph(dc, br, BatGlyph(b.kind), n == 1 ? 26.f : 16.f, D2D1::RectF(cx - R, cy - R, cx + R, cy + R), ink);
+            wchar_t p[8]; swprintf_s(p, L"%d%%", b.pct);
+            float ty = cy + R + (n == 1 ? 6 : 3);
+            Txt(dc, br, p, n == 1 ? 18.f : 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - cw / 2, ty, cx + cw / 2, ty + (n == 1 ? 22 : 15)), BatColor(b, dark));
+            if (n == 1) Txt(dc, br, b.name, 11, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(8, ty + 22, w - 8, ty + 38), sub);
+        }
+        return;
+    }
+    // médio e grande: a lista com o nome, a barra e o número (4 linhas no médio, 8 no grande)
+    size_t maxRows = h > SMALL + 1 ? 8 : 4, n = std::min(list.size(), maxRows);
+    float pad = 14, rowH = (h - 2 * pad) / (float)maxRows;
+    for (size_t i = 0; i < n; i++) {
+        const Bat& b = list[i];
+        float y = pad + rowH * i;
+        Glyph(dc, br, BatGlyph(b.kind), 17, D2D1::RectF(14, y, 40, y + rowH), ink);
+        wchar_t p[8]; swprintf_s(p, L"%d%%", b.pct);
+        float pw = 52;
+        Txt(dc, br, b.name, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(48, y + 2, w - pw - 16, y + rowH * 0.58f), ink);
+        if (b.charging) Glyph(dc, br, 0xE945, 11, D2D1::RectF(w - pw - 14, y + 2, w - pw + 2, y + rowH * 0.58f), BatColor(b, dark));
+        Txt(dc, br, p, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, D2D1::RectF(w - pw - 14, y + 2, w - 16, y + rowH * 0.58f), BatColor(b, dark));
+        float by = y + rowH * 0.70f, bl = 48, br2 = w - 16;
+        br->SetColor(track); dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bl, by, br2, by + 4), 2, 2), br);
+        D2D1_COLOR_F c = BatColor(b, dark);
+        if (!b.charging && b.pct > 20) c = dark ? C(1, 1, 1, 0.75f) : C(0, 0, 0, 0.45f);
+        br->SetColor(c); dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bl, by, bl + std::max(4.f, (br2 - bl) * b.pct / 100.f), by + 4), 2, 2), br);
+    }
+}
+
 // ---------------------------------------------------------------- janelas
 void Paint(Widget& wd) {
     if (!wd.on || !wd.wnd) return;
@@ -694,6 +940,7 @@ void Paint(Widget& wd) {
         case K_CLOCK: PaintClock(dc, br, st, wd.w, wd.h, dark); break;
         case K_CALENDAR: PaintCalendar(dc, br, wd.w, wd.h, dark); break;
         case K_SUN: PaintSun(dc, br, st, wd.w, wd.h, dark); break;
+        case K_BATTERY: PaintBattery(dc, br, st, wd.w, wd.h, dark); break;
         }
         if (liquid::On()) liquid::Rim(dc, D2D1::RectF(0, 0, wd.w, wd.h), WidgetRadius(), dark, 0.9f);  // Tahoe: contorno especular
         else if (dark) {  // borda clarinha do vidro
@@ -800,6 +1047,7 @@ void DefaultCell(const Widget& wd, int& rc, int& row) {
     case K_CLOCK: rc = 1; row = 1; break;
     case K_CALENDAR: rc = 0; row = 1; break;
     case K_SUN: rc = 2; row = 1; break;
+    case K_BATTERY: rc = 0; row = 2; break;
     }
 }
 
@@ -915,7 +1163,9 @@ void Show(Widget& wd, bool on) {
 // Tamanho (issue #39): widget.<id>.tam = p, m ou g. O Nascer do Sol não tem o grande.
 const float LARGE = MEDIUM;
 bool TemTamanho(const Widget& wd, wchar_t t) { return !(wd.kind == K_SUN && t == L'g'); }
-wchar_t TamanhoPadrao(const Widget& wd) { return wd.kind == K_WEATHER || wd.kind == K_WORLD ? L'm' : L'p'; }
+wchar_t TamanhoPadrao(const Widget& wd) { return wd.kind == K_WEATHER || wd.kind == K_WORLD || wd.kind == K_BATTERY ? L'm' : L'p'; }
+// os widgets antigos nascem ligados; o Baterias (novo) só quando a pessoa liga
+const wchar_t* LigadoPadrao(const Widget& wd) { return wd.kind == K_BATTERY ? L"0" : L"1"; }
 void AplicaTamanho(Widget& wd, wchar_t t) {
     if (!TemTamanho(wd, t)) t = TamanhoPadrao(wd);
     wd.w = t == L'p' ? SMALL : MEDIUM;
@@ -942,6 +1192,7 @@ void Click(Widget& wd) {
         if (GetFileAttributesW(app.c_str()) != INVALID_FILE_ATTRIBUTES) { shell::Abrir(L"open", app.c_str(), nullptr, shell::dir.c_str(), SW_SHOWNORMAL); return; }
         target = L"outlookcal:"; break;
     }
+    case K_BATTERY: target = L"ms-settings:bluetooth"; break;  // os aparelhos no Windows
     }
     if (target) shell::Abrir(L"open", target, nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -1079,6 +1330,7 @@ LRESULT CALLBACK TimerProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_WG_FRAME) { Frame(); return 0; }
     if (m == WM_WG_DESK) { if (!g_drag) for (auto& w : g_w) if (w.on && BelowDesktop(w)) { for (auto& x : g_w) if (x.on) PlaceAtDesktop(x); break; } return 0; }
     if (m == WM_WX_READY) { for (auto& w : g_w) if (w.kind == K_WEATHER || w.kind == K_SUN) Paint(w); return 0; }
+    if (m == WM_BAT_READY) { for (auto& w : g_w) if (w.kind == K_BATTERY && w.on) Paint(w); return 0; }
     if (m == WM_TIMER && wp == 1) {
         SYSTEMTIME t; GetLocalTime(&t);
         SetTimer(h, 1, 1000 - t.wMilliseconds + 5, nullptr);  // na virada do segundo
@@ -1138,7 +1390,7 @@ void widgets::SettingsChanged() {
     if (place != lastPlace) { lastPlace = place; Fetch(); }
     for (auto& wd : g_w) {
         if (!wd.wnd) continue;
-        bool want = shell::Setting((std::wstring(L"widget.") + wd.id + L".on").c_str(), L"1") != L"0";
+        bool want = shell::Setting((std::wstring(L"widget.") + wd.id + L".on").c_str(), LigadoPadrao(wd)) != L"0";
         if (want != wd.on) Show(wd, want);
     }
 }
@@ -1164,7 +1416,8 @@ void widgets::Create(HINSTANCE hi) {
             { K_CLOCK, L"relogio", L"Relógio", SMALL, SMALL },
             { K_CALENDAR, L"calendario", L"Calendário", SMALL, SMALL },
             { K_WORLD, L"mundial", L"Relógio Mundial", MEDIUM, SMALL },
-            { K_SUN, L"sol", L"Nascer do Sol", SMALL, SMALL } };
+            { K_SUN, L"sol", L"Nascer do Sol", SMALL, SMALL },
+            { K_BATTERY, L"baterias", L"Baterias", MEDIUM, SMALL } };
     g_w.reserve(g_w.size());
     g_dark = ui::Dark();
     LoadCache();
@@ -1191,12 +1444,13 @@ void widgets::Create(HINSTANCE hi) {
             std::wstring t = shell::Setting((std::wstring(L"widget.") + wd.id + L".tam").c_str(), L"");
             if (!t.empty()) AplicaTamanho(wd, t[0]);
         }
-        Show(wd, shell::Setting((std::wstring(L"widget.") + wd.id + L".on").c_str(), L"1") != L"0");
+        Show(wd, shell::Setting((std::wstring(L"widget.") + wd.id + L".on").c_str(), LigadoPadrao(wd)) != L"0");
     }
     SetTimer(g_timer, 1, 1000, nullptr);
     SetTimer(g_timer, 2, 15 * 60 * 1000, nullptr);
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnForeground, 0, 0, WINEVENT_OUTOFCONTEXT);
     Fetch();
+    std::thread(BatteryThread).detach();  // só lê com o widget Baterias ligado
     Log(L"widgets: %zu na mesa (tempo de %ls)", g_w.size(), City().c_str());
 }
 

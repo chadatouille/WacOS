@@ -1832,3 +1832,5 @@
 { L"Mostrar na Pasta", L"Afficher dans le dossier" },
 { L"Tamanho da ilha", L"Taille de l’île" },
 { L"Muito grande", L"Très grande" },
+{ L"Baterias", L"Batteries" },
+{ L"Nenhum aparelho", L"Aucun appareil" },
