@@ -1996,8 +1996,20 @@ bool IsToast(HWND h) {
     return true;
 }
 
+// O WacOS mostra as notificações (banner do Mac, ilha ou o banner junto com a ilha): o toast do Windows sai da frente.
+// Antes só com os banners do Mac ligados, e com a ilha no lugar deles o toast do Windows aparecia por cima.
+bool MostramosNotificacoes() {
+    return BannersOn() || shell::Setting(L"ilha_notificacoes_banner", L"0") == L"1" ||
+           (ilha::On() && shell::Setting(L"ilha_notificacoes", L"1") != L"0");
+}
+
+HWINEVENTHOOK g_toastPos;  // posição do toast, só no processo dele (o gancho geral de posição sai no modo jogo)
 void CALLBACK OnToast(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
-    if (obj != OBJID_WINDOW || !h || !IsToast(h) || !BannersOn()) return;
+    if (obj != OBJID_WINDOW || !h || !IsToast(h) || !MostramosNotificacoes()) return;
+    if (!g_toastPos) {  // o Windows reaproveita a janela do toast e às vezes só a põe de volta na tela, sem "mostrar" de novo
+        DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+        g_toastPos = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, OnToast, pid, 0, WINEVENT_OUTOFCONTEXT);
+    }
     RECT r; GetWindowRect(h, &r);
     if (r.left <= -30000) return;
     g_toastRect = r;
