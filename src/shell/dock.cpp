@@ -1813,7 +1813,10 @@ void ContextMenu(int i) {
     if (!a.wins.empty()) {
         m.push_back(MI(Tr(L"Mostrar Todas as Janelas"), 13));
         m.push_back(MI(Tr(L"Ocultar"), 14));
-        if (!a.finder) m.push_back(MI(Tr(L"Encerrar"), 15));
+        if (!a.finder) {  // Encerrar pede para fechar (como o X); Forçar Encerramento mata na hora (o "Finalizar tarefa")
+            m.push_back(MI(Tr(L"Encerrar"), 24));
+            m.push_back(MI(Tr(L"Forçar Encerramento"), 15));
+        }
     } else m.push_back(MI(Tr(L"Abrir"), 16));
     std::wstring id0 = a.id;
     int id = ShowMenu(i, m);
@@ -1835,6 +1838,7 @@ void ContextMenu(int i) {
     case 13: missioncontrol::ToggleApp(apps::ExposeId(ap->id, ap->exe), ap->name); break;  // como no Mac: o Exposé do app
     case 14: apps::Hide(*ap); break;
     case 15: apps::Quit(*ap); break;
+    case 24: apps::Close(*ap); break;
     case 16: apps::Launch(*ap); dock::Update(); break;
     case 20: OpenFinder(L""); break;
     case 21: OpenFinder(L"--spotlight"); break;

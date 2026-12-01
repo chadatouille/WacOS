@@ -190,7 +190,8 @@ void Activate(App& a);          // traz todas as janelas para frente
 void Hide(App& a);            // Ocultar do Mac: as janelas somem (sem gênio, sem ir para o Dock); clicar no ícone traz de volta
 bool IsHidden(HWND h);
 bool OcultaComGenio(HWND h);  // a janela da frente que o clique no ícone do Dock está ocultando (vai pelo gênio)        // janela oculta pelo Ocultar (minimizada por baixo, mas não aparece no Dock)
-void Quit(App& a);
+void Quit(App& a);   // Forçar Encerramento: mata os processos do app
+void Close(App& a);  // Encerrar: pede às janelas do app para fechar (WM_CLOSE)
 void SetPinned(App& a, bool pin);
 // programa ou atalho (.lnk, .exe, .url, .appref-ms) solto no Dock: fica fixo antes do app de índice `at` (-1 = no fim
 // dos fixos). Já no Dock: só fixa. false = não é programa

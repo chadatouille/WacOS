@@ -1369,6 +1369,13 @@ void apps::Hide(App& a) {
     if (cx.next) SetForegroundWindow(cx.next);
     Log(L"dock: %ls oculto (%zu janelas)", a.name.c_str(), hs.size());
 }
+// Fechar com calma (o "Encerrar" do Dock): pede a cada janela do app para fechar (WM_CLOSE), como o X da janela;
+// o app pode salvar, perguntar ou ficar na bandeja. O Forçar Encerramento (apps::Quit) continua matando na hora.
+void apps::Close(App& a) {
+    for (auto& w : a.wins) PostMessageW(w.hwnd, WM_CLOSE, 0, 0);
+    Log(L"dock: pedido para fechar %ls (%zu janelas)", a.name.c_str(), a.wins.size());
+}
+
 // Encerrar = como o "Finalizar tarefa": mata os processos das janelas do app na hora, sem perguntar.
 // Apps da loja vivem dentro do ApplicationFrameHost (que hospeda todos eles): ali vale o processo da
 // janela de dentro, nunca o hospedeiro. O Arquivos (o Finder) e o Explorer só recebem o pedido de fechar.

@@ -116,6 +116,41 @@ std::wstring ProgramaDoIcone(HWND h) {
     if (nomes.size() > 256) nomes.clear();
     return nomes[chave] = nome;
 }
+// Encerrar um app da bandeja (setinha da barra de menus): com calma, WM_CLOSE para as janelas de topo do processo (as
+// escondidas também: muitos apps de bandeja só têm essas), ou forçado, como o "Finalizar tarefa". Nunca o Explorador
+// (Remover Hardware, Bluetooth...) nem o próprio Shell; processos de administrador o Windows não deixa (fica como está).
+static bool BandejaEncerravel(const TrayIcon& t, DWORD* pidOut = nullptr) {
+    DWORD pid = 0; GetWindowThreadProcessId(t.hwnd, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return false;
+    std::wstring exe;
+    if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t b[MAX_PATH]; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(h, 0, b, &n)) exe = b;
+        CloseHandle(h);
+    }
+    std::wstring nome = exe.substr(exe.find_last_of(L'\\') + 1);
+    if (exe.empty() || !_wcsicmp(nome.c_str(), L"explorer.exe")) return false;
+    if (pidOut) *pidOut = pid;
+    return true;
+}
+static void EncerraBandeja(const TrayIcon& t, bool forcar) {
+    DWORD pid = 0;
+    if (!BandejaEncerravel(t, &pid)) return;
+    if (forcar) {
+        if (HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid)) { TerminateProcess(h, 1); CloseHandle(h); }
+        Log(L"bandeja: processo %lu encerrado à força", pid);
+        return;
+    }
+    struct Ctx { DWORD pid; int n; } c{ pid, 0 };
+    EnumWindows([](HWND w, LPARAM l) -> BOOL {
+        auto* c = (Ctx*)l;
+        DWORD p = 0; GetWindowThreadProcessId(w, &p);
+        if (p == c->pid && !GetWindow(w, GW_OWNER)) { PostMessageW(w, WM_CLOSE, 0, 0); c->n++; }
+        return TRUE;
+    }, (LPARAM)&c);
+    Log(L"bandeja: pedido para fechar o processo %lu (%d janelas)", pid, c.n);
+}
+
 std::wstring TrayKey(const TrayIcon& t) {  // nome estável: a dica até a primeira quebra de linha ou ":"; sem dica, o programa
     std::wstring k = t.tip.substr(0, t.tip.find_first_of(L"\r\n:"));
     while (!k.empty() && k.back() == L' ') k.pop_back();
@@ -2224,6 +2259,11 @@ void Click(D2D1_POINT_2F p, bool right) {
                 it.sub.push_back(I(Tr(L"Usar Ícone Estilizado"), 1003 + i * 8, false, vis.kind == TV_STYLIZED));
             it.sub.push_back(I(Tr(L"Alterar Ícone…"), 1004 + i * 8));
             it.sub.push_back(I(Tr(L"Restaurar Ícone Padrão"), 1005 + i * 8, !(hasCustom || hasOverride)));
+            if (BandejaEncerravel(t)) {  // fechar o app que roda em segundo plano
+                it.sub.push_back(Sep());
+                it.sub.push_back(I(Tr(L"Encerrar"), 1006 + i * 8));
+                it.sub.push_back(I(Tr(L"Forçar Encerramento"), 1007 + i * 8));
+            }
             items.push_back(it);
         }
         ShowAt(hit, items, [&](int id) {
@@ -2247,6 +2287,7 @@ void Click(D2D1_POINT_2F p, bool right) {
                 return;
             }
             if (op == 4) { ChooseTrayIcon(name, key); return; }
+            if (op == 6 || op == 7) { EncerraBandeja(t, op == 7); return; }
             if (op == 5) {
                 DeleteCustomTrayFiles(key);
                 SetTrayModeOverride(key, L"");
