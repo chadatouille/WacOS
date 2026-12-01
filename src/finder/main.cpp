@@ -115,6 +115,7 @@ struct Entry {
     ULONGLONG size = 0;
     ULONGLONG ctime = 0;  // data de criação
     unsigned tags = 0;    // etiquetas (bit n = cor n)
+    bool remote = false;  // Este Computador: disco de rede (vai para a seção "Locais Remotos")
     bool sel = false;
     std::wstring origin;  // Lixeira: pasta de onde o item saiu
     std::wstring Key() const { return path + L"|" + std::to_wstring(mtime); }  // muda se o arquivo mudar
@@ -290,6 +291,15 @@ static std::wstring DisplayName(const std::wstring& path) {
     for (auto& s : g_side) if (!s.header && SamePath(s.path, path)) return s.label;
     return path.substr(path.find_last_of(L'\\') + 1);
 }
+
+// Disco de rede: mapeado (\\servidor\pasta) ou montado por WinFsp/FUSE (rclone, SSHFS), que o Windows às vezes
+// declara como disco fixo mas cujo sistema de arquivos se chama "FUSE-...".
+static bool DiscoRede(const std::wstring& root, UINT type) {
+    if (type == DRIVE_REMOTE) return true;
+    if (type != DRIVE_FIXED) return false;
+    wchar_t fs[MAX_PATH] = {};
+    return GetVolumeInformationW(root.c_str(), nullptr, 0, nullptr, nullptr, nullptr, fs, MAX_PATH) && !_wcsnicmp(fs, L"FUSE", 4);
+}
 static std::wstring CurrentTitle() {
     if (g_searching) return Tr(L"Buscando \u201C") + g_search.text + L"\u201D";
     return g_tagView >= 0 ? VirtualName(g_tagView) : DisplayName(g_folder);
@@ -458,8 +468,21 @@ static std::wstring KindName(const Entry& e) {
 
 // Grupo de um item: (ordem, título). Os títulos seguem o Finder em português.
 // Leopard: o Finder do 10.5 não tinha grupos (a preferência do usuário fica guardada para os outros temas)
+// Este Computador com discos locais e de rede: duas seções, como na barra lateral ("Locais" / "Locais Remotos").
+static bool SecoesPC() {
+    if (g_tagView != VIEW_COMPUTER || g_view == View::Columns || g_view == View::Gallery) return false;
+    bool loc = false, rem = false;
+    for (auto& e : g_items) (e.remote ? rem : loc) = true;
+    return loc && rem;
+}
+static int PrimeiroRemoto() {  // índice do primeiro disco de rede em g_items (vêm depois dos locais)
+    for (int i = 0; i < (int)g_items.size(); i++) if (g_items[i].remote) return i;
+    return (int)g_items.size();
+}
+
 #define g_groupBy (tahoe::Leopard() ? GROUP_NONE : g_groupBy)
 static std::pair<int, std::wstring> GroupOf(const Entry& e) {
+    if (SecoesPC()) return e.remote ? std::pair<int, std::wstring>{ 1, Tr(L"Locais Remotos") } : std::pair<int, std::wstring>{ 0, Tr(L"Locais") };
     if (g_groupBy == GROUP_KIND) {
         if (e.dir) return { 0, Tr(L"Pastas") };
         std::wstring x = ExtOf(e);
@@ -519,6 +542,7 @@ static std::pair<int, std::wstring> GroupOf(const Entry& e) {
 // Ordena g_items na ordem em que aparecem (grupo, depois a coluna escolhida).
 static void SortItems() {
     std::stable_sort(g_items.begin(), g_items.end(), [](const Entry& a, const Entry& b) {
+        if (g_tagView == VIEW_COMPUTER && a.remote != b.remote) return b.remote;  // discos locais antes dos de rede
         if (g_groupBy != GROUP_NONE) {
             int ga = GroupOf(a).first, gb = GroupOf(b).first;
             if (ga != gb) return ga < gb;
@@ -554,8 +578,9 @@ static void BuildRows() {
     g_rowOfItem.assign(g_items.size(), -1);
     float y = 0;
     int lastGroup = -1;
+    const bool secoes = SecoesPC();
     for (int i = 0; i < (int)g_items.size(); i++) {
-        if (g_groupBy != GROUP_NONE) {
+        if (g_groupBy != GROUP_NONE || secoes) {
             auto g = GroupOf(g_items[i]);
             if (g.first != lastGroup) {
                 g_rows.push_back({ -1, g.second, y, ListLay::GROUP_H });
@@ -652,6 +677,10 @@ static float CellW() { return CellMinW(); }  // passo fixo, como no Finder
 
 static float GridLeft() { return ContentRect().left + Lay::GRID_PAD_X; }  // alinhada à esquerda, como no Finder
 
+// Ícones em "Este Computador" com seções: um título em cima dos locais e outro antes dos de rede (que começam numa linha nova).
+static const float SECAO_H = 30;
+static bool GridSecoes() { return g_view == View::Icons && SecoesPC(); }
+
 static float DocHeight() {
     if (g_view == View::List) {
         BuildRows();
@@ -660,6 +689,10 @@ static float DocHeight() {
     if (g_view == View::Columns) return g_items.size() * ColLay::ROW_H + 8;
     if (g_view == View::Gallery) { auto c = ContentRect(); return c.bottom - c.top; }
     int cols = Columns();
+    if (GridSecoes()) {
+        int s = PrimeiroRemoto(), n = (int)g_items.size();
+        return ((s + cols - 1) / cols + (n - s + cols - 1) / cols) * CellH() + 2 * Lay::GRID_PAD + 2 * SECAO_H;
+    }
     int rows = ((int)g_items.size() + cols - 1) / cols;
     return rows * CellH() + 2 * Lay::GRID_PAD;
 }
@@ -688,8 +721,15 @@ static D2D1_RECT_F CellDoc(int i) {
     }
     int cols = Columns();
     float cw = CellW();
-    float x = GridLeft() + (i % cols) * cw;
-    float y = Lay::GRID_PAD + (i / cols) * CellH();
+    int row = i / cols, col = i % cols;
+    float y0 = Lay::GRID_PAD;
+    if (GridSecoes()) {
+        int s = PrimeiroRemoto();
+        y0 += SECAO_H;
+        if (i >= s) { row = (s + cols - 1) / cols + (i - s) / cols; col = (i - s) % cols; y0 += SECAO_H; }
+    }
+    float x = GridLeft() + col * cw;
+    float y = y0 + row * CellH();
     return { x, y, x + cw, y + CellH() };
 }
 
@@ -758,6 +798,10 @@ static int HitItem(D2D1_POINT_2F p) {
         if (d.y < StripTopDoc() + 12 || d.y > StripTopDoc() + 12 + GalLay::THUMB + 16) return -1;
         int i = (int)((d.x - c.left - 16 + g_galleryX) / GalLay::STEP);
         return d.x >= c.left + 16 && i >= 0 && i < (int)g_items.size() ? i : -1;
+    }
+    if (GridSecoes()) {  // poucos itens (os discos): confere um a um
+        for (int i = 0; i < (int)g_items.size(); i++) if (In(Inflate(IconDoc(i), 4), d) || In(LabelDoc(i), d)) return i;
+        return -1;
     }
     int cols = Columns();
     int row = (int)((d.y - Lay::GRID_PAD) / CellH());
@@ -1275,6 +1319,7 @@ static bool EntryFromPath(const std::wstring& p, Entry& e) {
         if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d)) return false;
         e.path = p;
         e.name = p.substr(p.find_last_of(L'\\') + 1);
+        if (e.name.empty()) e.name = DisplayName(p);  // raiz de disco: o nome do volume, como em Este Computador
         e.dir = (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         e.mtime = ((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
         e.size = ((ULONGLONG)d.nFileSizeHigh << 32) | d.nFileSizeLow;
@@ -1402,6 +1447,7 @@ static void LoadTagItems() {
             if (!EntryFromPath(root, e)) continue;
             e.name = e.label = DisplayName(root);
             e.path = root;
+            e.remote = DiscoRede(root, type);
             g_all.push_back(std::move(e));
         }
         return;
@@ -3467,7 +3513,19 @@ static void DrawIconGrid(ID2D1DeviceContext* dc, const Palette& pal, ID2D1SolidC
     float ch = CellH();
     int firstRow = std::max(0, (int)((g_scroll - Lay::GRID_PAD - (g_itemsScene ? TopH() : 0.f)) / ch));
     int lastRow = (int)((g_scroll + s.height) / ch) + 1;
-    for (int i = firstRow * cols; i < (int)g_items.size() && i < (lastRow + 1) * cols; i++) {
+    const bool secoes = GridSecoes();
+    if (secoes) {  // títulos das seções e todos os discos (são poucos)
+        firstRow = 0;
+        int rs = PrimeiroRemoto();
+        br->SetColor(pal.text2);
+        for (int k = 0; k < 2; k++) {
+            std::wstring t = Tr(k ? L"Locais Remotos" : L"Locais");
+            float top = k ? CellDoc(rs).top - SECAO_H : Lay::GRID_PAD;
+            auto r = ToView(D2D1::RectF(GridLeft() + 6, top + 4, ContentRect().right - 12, top + SECAO_H));
+            dc->DrawTextW(t.c_str(), (UINT32)t.size(), g_tfGroup, r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+    for (int i = firstRow * cols; i < (int)g_items.size() && (secoes || i < (lastRow + 1) * cols); i++) {
         const Entry& e = g_items[i];
         auto ir = ToView(IconDoc(i));
         // Este Computador: cada disco num cartão próprio (fundo e contorno suaves), para separar bem um do outro
@@ -7402,8 +7460,8 @@ static void BuildSidebar() {
         if (g_sideCloud && std::any_of(clouds.begin(), clouds.end(), [&](const nuvem::Conta& c) { return SamePath(c.caminho, root); })) continue;
         SHFILEINFOW sfi{};
         std::wstring label = SHGetFileInfoW(root.c_str(), 0, &sfi, sizeof(sfi), SHGFI_DISPLAYNAME) ? sfi.szDisplayName : root;
-        SideEntry entry{ label, root, (wchar_t)(type == DRIVE_REMOTE ? 0xE968 : type == DRIVE_REMOVABLE ? 0xE88E : 0xEDA2), false };
-        (type == DRIVE_REMOTE ? remoteDrives : localDrives).push_back(std::move(entry));
+        SideEntry entry{ label, root, (wchar_t)(DiscoRede(root, type) ? 0xE968 : type == DRIVE_REMOVABLE ? 0xE88E : 0xEDA2), false };
+        (DiscoRede(root, type) ? remoteDrives : localDrives).push_back(std::move(entry));
     }
     // Locais de rede salvos no Explorer (atalhos .lnk, inclusive dentro das pastas do NetHood).
     wchar_t netHood[MAX_PATH] = {};
