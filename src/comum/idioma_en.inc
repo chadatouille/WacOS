@@ -1869,3 +1869,4 @@
 { L"Jacarta", L"Jakarta" },
 { L"Nova Délhi", L"New Delhi" },
 { L"Xangai", L"Shanghai" },
+{ L"Dock nos Monitores", L"Dock on Displays" },

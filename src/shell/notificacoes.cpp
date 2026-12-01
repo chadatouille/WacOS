@@ -1850,7 +1850,15 @@ void ChecarAvisos() {
 
 void BannerShowNote(const Note& n) {
     // jogo ou vídeo em tela cheia no monitor do banner: sem banner (ela fica na Central), senão o jogo sai da tela cheia
-    if (shell::NaoIncomodar(MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY))) { Log(L"notificação: banner calado (app em tela cheia)"); return; }
+    // Só um jogo em tela cheia exclusiva (Direct3D) ou uma apresentação calam o banner: uma janela por cima tiraria o
+    // jogo da tela cheia. Vídeo ou app em tela cheia "sem borda" recebem o banner por cima, como no Mac.
+    {
+        QUERY_USER_NOTIFICATION_STATE q{};
+        if (SUCCEEDED(SHQueryUserNotificationState(&q)) && (q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE)) {
+            Log(L"notificação: banner calado (jogo em tela cheia)");
+            return;
+        }
+    }
     // Ilha Dinâmica ligada: a notificação aparece nela, no lugar do banner do canto
     if (!g_open && !g_closing) {
         Group gr{ n.aumid, n.app, {} };
@@ -1861,7 +1869,8 @@ void BannerShowNote(const Note& n) {
     }
     // avisos dos nossos apps (ChecarAvisos: aumid na pasta do WacOS) aparecem mesmo sem os banners do Mac
     bool nosso = !n.aumid.empty() && n.aumid.rfind(shell::dir + L"\\", 0) == 0;
-    if (g_open || g_closing || (!BannersOn() && !nosso) || !g_bwnd) return;
+    // a ilha ligada recusou (escondida por tela cheia): o banner aparece mesmo com os banners do Mac desligados
+    if (g_open || g_closing || (!BannersOn() && !nosso && !ilha::On()) || !g_bwnd) return;
     bool first = g_bans.empty();
     Ban b;
     b.n = n; b.at = anim::Now(); b.until = GetTickCount64() + BannerMs(); b.y = TOP;

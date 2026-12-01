@@ -1857,3 +1857,4 @@
 { L"Xangai", L"Shanghai" },
 { L"Bogotá", L"Bogota" },
 { L"São Paulo", L"São Paulo" },
+{ L"Dock nos Monitores", L"Dock sur les écrans" },

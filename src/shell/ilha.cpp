@@ -981,6 +981,8 @@ Mode Want() {
     if (g_peekOn) return M_PEEK;
     if (g_hudOn) return M_HUD;
     if (g_openOn) return M_OPEN;
+    // auto-ocultar: vídeo/música tocando com a mesa à vista -> o painel aberto (capa e controles); some quando um app vem
+    if (AutoOcultar() && g_mesaMidia && ShowsMedia() && !g_tRun) return M_OPEN;
     // auto-ocultar (notch): fora um aviso, o Caps Lock/volume (HUD) ou a câmera/microfone, só aparece com o ponteiro perto
     // ...ou com um vídeo/música tocando enquanto a mesa está à vista (num app, volta a se esconder)
     if (AutoOcultar() && !g_near && !g_hoverIn && !g_dragIn && !g_priv && !g_mesaMidia) return M_HIDDEN;
@@ -2238,7 +2240,10 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 perto = p.x >= cx - half && p.x <= cx + half && p.y >= mi.rcMonitor.top && p.y < mi.rcMonitor.top + alto;
             }
             bool mesa = g_m.playing && MesaVisivel();
-            if (perto != g_near || mesa != g_mesaMidia) { g_near = perto; g_mesaMidia = mesa; Update(); }
+            if (perto != g_near || mesa != g_mesaMidia) {
+                if (mesa && !g_mesaMidia && !g_openOn) g_tab = TAB_HOME;  // abre na aba da mídia
+                g_near = perto; g_mesaMidia = mesa; Update();
+            }
             break;
         }
         case TM_ARRASTO: {  // botão apertado: andou um pouco (arrasto) e ainda está apertado? A faixa espera o arquivo no topo
@@ -2629,7 +2634,9 @@ void ilha::SetFullscreen(bool locked) {
 
 bool ilha::Notificacao(const std::wstring& app, const std::wstring& title, const std::wstring& body,
                        std::function<void(ID2D1DeviceContext*, ID2D1SolidColorBrush*, D2D1_RECT_F)> icon, std::function<void()> click) {
-    if (!g_wnd || !g_on || !g_notesOn || g_full) return false;
+    // a ilha não vai aparecer (escondida por um vídeo/app em tela cheia no monitor dela): devolve false e a
+    // notificação vai para o banner do canto, em vez de se perder
+    if (!g_wnd || !g_on || !g_notesOn || g_full || (!g_shown && FullOnPrimary())) return false;
     Peek p;
     p.title = title.empty() ? app : title;
     p.sub = body.empty() ? (title.empty() ? L"" : app) : body;

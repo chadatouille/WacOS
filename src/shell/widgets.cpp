@@ -904,7 +904,14 @@ void BatteryThread() {
                 if (GetTickCount64() - it->second.second > 6ull * 3600 * 1000) { it = ultimoIphone.erase(it); continue; }
                 const std::wstring& nm = it->first;  // o mesmo iPhone pareado por Bluetooth: fica só este
                 list.erase(std::remove_if(list.begin(), list.end(), [&](const Bat& b) { return b.kind != L"pc" && StrStrIW(b.name.c_str(), nm.c_str()); }), list.end());
-                list.push_back(it->second.first);
+                Bat b = it->second.first;
+                ULONGLONG min = (GetTickCount64() - it->second.second) / 60000;
+                if (min >= 3) {  // não respondeu nas últimas leituras: mostra há quanto tempo é este nível
+                    wchar_t idade[32];
+                    if (min < 60) swprintf_s(idade, L" · %llu min", min); else swprintf_s(idade, L" · %llu h", min / 60);
+                    b.name += idade;
+                }
+                list.push_back(b);
                 ++it;
             }
             static size_t lastN = (size_t)-1;

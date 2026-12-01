@@ -44,12 +44,31 @@ bool UseWindowsSnap() { return shell::Setting(L"encaixe_windows", L"0") == L"1";
 bool Enabled() { return WindowsSnapOn() && !UseWindowsSnap(); }
 
 // o encaixe do Windows desligado só nesta sessão (sem gravar): com ele ligado, o Windows também agia na borda
+// Desligar o "Ajustar janelas" inteiro (SPI_SETWINARRANGING) também tirava o "arrastar uma janela maximizada pela barra
+// de título para restaurá-la": a janela maximizada não saía do lugar. Agora o mestre fica ligado e só as partes que
+// brigam com o nosso encaixe saem: encaixar ao arrastar até a borda (DOCKMOVING) e maximizar na vertical ao
+// redimensionar (SNAPSIZING); arrastar para restaurar (DRAGFROMMAXIMIZE) fica ligado. Nada é gravado no registro.
+void SetSpi(UINT set, BOOL v) { SystemParametersInfoW(set, (UINT)v, (PVOID)(UINT_PTR)v, 0); }
+BOOL GetSpi(UINT get) { BOOL v = FALSE; SystemParametersInfoW(get, 0, &v, 0); return v; }
 void SilenceWindows() {
-    BOOL cur = TRUE;
-    SystemParametersInfoW(SPI_GETWINARRANGING, 0, &cur, 0);
-    if (!cur) return;
-    if (!g_turnedOff) { g_winBefore = cur; g_turnedOff = true; }
-    SystemParametersInfoW(SPI_SETWINARRANGING, FALSE, nullptr, 0);
+    if (GetSpi(SPI_GETWINARRANGING) && !GetSpi(SPI_GETDOCKMOVING) && !GetSpi(SPI_GETSNAPSIZING) && GetSpi(SPI_GETDRAGFROMMAXIMIZE)) return;
+    if (!g_turnedOff) { g_winBefore = GetSpi(SPI_GETWINARRANGING); g_turnedOff = true; }
+    SetSpi(SPI_SETWINARRANGING, TRUE);
+    SetSpi(SPI_SETDOCKMOVING, FALSE);
+    SetSpi(SPI_SETSNAPSIZING, FALSE);
+    SetSpi(SPI_SETDRAGFROMMAXIMIZE, TRUE);
+}
+// ao sair: o que está gravado no registro (Painel de Controle\Área de Trabalho), como o Windows faria ao entrar
+void RestoreWindows() {
+    auto reg = [](const wchar_t* name, BOOL def) {
+        wchar_t v[8] = {}; DWORD n = sizeof(v);
+        if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", name, RRF_RT_REG_SZ, nullptr, v, &n) != ERROR_SUCCESS) return def;
+        return (BOOL)(v[0] == L'1');
+    };
+    SetSpi(SPI_SETWINARRANGING, reg(L"WindowArrangementActive", TRUE));
+    SetSpi(SPI_SETDOCKMOVING, reg(L"DockMoving", TRUE));
+    SetSpi(SPI_SETSNAPSIZING, reg(L"SnapSizing", TRUE));
+    SetSpi(SPI_SETDRAGFROMMAXIMIZE, reg(L"DragFromMaximize", TRUE));
 }
 
 RECT Visible(HWND h, RECT& wr) {
@@ -303,7 +322,7 @@ void encaixe::Stop() {
     if (g_timer) { KillTimer(nullptr, g_timer); g_timer = 0; }
     Hide();
     // o encaixe do Windows volta como estava (sem gravar: o registro nunca mudou)
-    if (g_turnedOff) { SystemParametersInfoW(SPI_SETWINARRANGING, g_winBefore, nullptr, 0); g_turnedOff = false; }
+    if (g_turnedOff) { RestoreWindows(); g_turnedOff = false; }
 }
 
 // Win+← / Win+→ (sem o encaixe do Windows): metade esquerda/direita da tela do monitor da janela
