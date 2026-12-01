@@ -425,6 +425,53 @@ void Face(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeStyle* st
 }
 
 // ---------------------------------------------------------------- relógio mundial
+// widget.relogio.digital / widget.mundial.digital = 1: números no lugar dos ponteiros (menu do widget > Digital)
+bool Digital(const wchar_t* id) { return shell::Setting((std::wstring(L"widget.") + id + L".digital").c_str(), L"0") == L"1"; }
+
+// Cidades que o menu do Relógio Mundial oferece, por região (nome em português, traduzido por Tr; fuso do Windows)
+struct CityOpt { const wchar_t *name, *tz; };
+struct Region { const wchar_t* name; std::vector<CityOpt> cities; };
+const std::vector<Region>& Regions() {
+    static const std::vector<Region> r = {
+        { L"Américas", {
+            { L"Anchorage", L"Alaskan Standard Time" }, { L"Bogotá", L"SA Pacific Standard Time" },
+            { L"Buenos Aires", L"Argentina Standard Time" }, { L"Chicago", L"Central Standard Time" },
+            { L"Cidade do México", L"Central Standard Time (Mexico)" }, { L"Cupertino", L"Pacific Standard Time" },
+            { L"Denver", L"Mountain Standard Time" }, { L"Honolulu", L"Hawaiian Standard Time" },
+            { L"Lima", L"SA Pacific Standard Time" }, { L"Los Angeles", L"Pacific Standard Time" },
+            { L"Montreal", L"Eastern Standard Time" }, { L"Nova York", L"Eastern Standard Time" },
+            { L"Santiago", L"Pacific SA Standard Time" }, { L"São Paulo", L"E. South America Standard Time" },
+            { L"Toronto", L"Eastern Standard Time" }, { L"Vancouver", L"Pacific Standard Time" } } },
+        { L"Europa", {
+            { L"Amsterdã", L"W. Europe Standard Time" }, { L"Atenas", L"GTB Standard Time" },
+            { L"Berlim", L"W. Europe Standard Time" }, { L"Bruxelas", L"Romance Standard Time" },
+            { L"Genebra", L"W. Europe Standard Time" }, { L"Istambul", L"Turkey Standard Time" },
+            { L"Kiev", L"FLE Standard Time" }, { L"Lisboa", L"GMT Standard Time" },
+            { L"Londres", L"GMT Standard Time" }, { L"Madri", L"Romance Standard Time" },
+            { L"Moscou", L"Russian Standard Time" }, { L"Paris", L"Romance Standard Time" },
+            { L"Reykjavík", L"Greenwich Standard Time" }, { L"Roma", L"W. Europe Standard Time" },
+            { L"Varsóvia", L"Central European Standard Time" } } },
+        { L"África e Oriente Médio", {
+            { L"Abidjan", L"Greenwich Standard Time" }, { L"Argel", L"W. Central Africa Standard Time" },
+            { L"Cairo", L"Egypt Standard Time" }, { L"Casablanca", L"Morocco Standard Time" },
+            { L"Dakar", L"Greenwich Standard Time" }, { L"Dubai", L"Arabian Standard Time" },
+            { L"Joanesburgo", L"South Africa Standard Time" }, { L"Lagos", L"W. Central Africa Standard Time" },
+            { L"Nairóbi", L"E. Africa Standard Time" }, { L"Riad", L"Arab Standard Time" },
+            { L"Tel Aviv", L"Israel Standard Time" }, { L"Teerã", L"Iran Standard Time" },
+            { L"Tunes", L"W. Central Africa Standard Time" } } },
+        { L"Ásia e Oceania", {
+            { L"Auckland", L"New Zealand Standard Time" }, { L"Bangcoc", L"SE Asia Standard Time" },
+            { L"Carachi", L"Pakistan Standard Time" }, { L"Hong Kong", L"China Standard Time" },
+            { L"Jacarta", L"SE Asia Standard Time" }, { L"Manila", L"Singapore Standard Time" },
+            { L"Mumbai", L"India Standard Time" }, { L"Nova Délhi", L"India Standard Time" },
+            { L"Pequim", L"China Standard Time" }, { L"Perth", L"W. Australia Standard Time" },
+            { L"Seul", L"Korea Standard Time" }, { L"Singapura", L"Singapore Standard Time" },
+            { L"Sydney", L"AUS Eastern Standard Time" }, { L"Tóquio", L"Tokyo Standard Time" },
+            { L"Xangai", L"China Standard Time" } } },
+    };
+    return r;
+}
+
 struct CityTz { std::wstring name, tz; };
 std::vector<CityTz> Cities() {
     // ajustes.txt: relogioCidades=Cupertino|Pacific Standard Time;Tóquio|Tokyo Standard Time;...
@@ -464,7 +511,13 @@ void WorldOne(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeStyle
     D2D1_COLOR_F face, ink;
     if (dark) { face = night ? C(0, 0, 0, 0.30f) : C(1, 1, 1, 0.88f); ink = night ? WHITE : C(0, 0, 0); }
     else { face = night ? C(0.23f, 0.23f, 0.24f) : WHITE; ink = night ? WHITE : C(0, 0, 0); }
-    Face(dc, br, st, cx, cy, R, face, ink, R * 0.26f, false, t);
+    if (Digital(L"mundial")) {  // a hora em números, num cartão claro de dia e escuro à noite
+        float hw = R * 0.98f, hh = R * 0.62f;
+        br->SetColor(face);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh), R * 0.22f, R * 0.22f), br);
+        wchar_t hm[16]; swprintf_s(hm, L"%d:%02d", t.wHour, t.wMinute);
+        Txt(dc, br, hm, R * 0.62f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh), ink, true);
+    } else Face(dc, br, st, cx, cy, R, face, ink, R * 0.26f, false, t);
     float y = cy + R + 6;
     Txt(dc, br, Tr(c.name.c_str()), 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - col / 2, y, cx + col / 2, y + 18), WHITE);
     long long diff = Minutes(t) - Minutes(local);
@@ -567,8 +620,26 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
 
 // ---------------------------------------------------------------- relógio
 // pequeno: o mostrador; grande: o mostrador maior; médio: o mostrador à esquerda e a hora e a data por extenso à direita
+// Relógio digital: a hora em números grandes, com os segundos menores ao lado, e o dia e a data embaixo
+void PaintClockDigital(float w, float h, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, bool dark, const SYSTEMTIME& t) {
+    D2D1_COLOR_F txt = dark ? WHITE : C(0, 0, 0, 0.85f), sub = dark ? C(1, 1, 1, 0.6f) : C(0, 0, 0, 0.5f);
+    float big = h > SMALL + 1 ? 120.f : w > SMALL + 1 ? 84.f : 50.f;
+    wchar_t hm[16], ss[8];
+    swprintf_s(hm, L"%d:%02d", t.wHour, t.wMinute);
+    swprintf_s(ss, L"%02d", t.wSecond);
+    float wHm = Width(hm, big, DWRITE_FONT_WEIGHT_SEMI_BOLD, true), wSs = Width(ss, big * 0.36f, DWRITE_FONT_WEIGHT_MEDIUM, true);
+    float x = (w - wHm - wSs - big * 0.08f) / 2, cy = h / 2 - big * 0.22f;
+    Txt(dc, br, hm, big, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(x, cy - big * 0.7f, w, cy + big * 0.7f), txt, true);
+    Txt(dc, br, ss, big * 0.36f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING,
+        D2D1::RectF(x + wHm + big * 0.08f, cy - big * 0.05f, w, cy + big * 0.45f), ORANGE, true);
+    std::wstring dia = idioma::Cap(idioma::DayName(t.wDayOfWeek)) + L" " + idioma::Date(t, 1);
+    float fs = big > 60 ? 17.f : 13.f, y = cy + big * 0.55f;
+    Txt(dc, br, dia, fs, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(8, y, w - 8, y + fs * 1.6f), sub);
+}
+
 void PaintClock(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeStyle* st, float w, float h, bool dark) {
     SYSTEMTIME t; GetLocalTime(&t);
+    if (Digital(L"relogio")) { PaintClockDigital(w, h, dc, br, dark, t); return; }
     D2D1_COLOR_F face = dark ? C(0.07f, 0.07f, 0.08f, 0.92f) : WHITE, ink = dark ? WHITE : C(0, 0, 0);
     if (h > SMALL + 1) { Face(dc, br, st, w / 2, h / 2, 160, face, ink, 40, true, t); return; }
     if (w < SMALL + 1) { Face(dc, br, st, w / 2, h / 2, 75, face, ink, 20, true, t); return; }
@@ -1207,6 +1278,31 @@ void Menu(Widget* wd, POINT pt) {  // wd nulo: "Editar Widgets…" da mesa (só 
     // "só dá para ver em Campinas")
     bool local = wd && (wd->kind == K_WEATHER || wd->kind == K_SUN);
     if (local) { ctxmenu::Item ed; ed.label = Tr(L"Editar Local…"); ed.id = 3; items.push_back(ed); }
+    // Relógio e Relógio Mundial: ponteiros ou números; no Mundial, as quatro cidades (cada uma num submenu por região)
+    bool relogio = wd && (wd->kind == K_CLOCK || wd->kind == K_WORLD);
+    auto cities = Cities();
+    if (relogio) {
+        ctxmenu::Item dg; dg.label = Tr(L"Digital"); dg.id = 4; dg.checked = Digital(wd->id); items.push_back(dg);
+    }
+    if (wd && wd->kind == K_WORLD) {
+        for (int slot = 0; slot < 4; slot++) {
+            ctxmenu::Item c;
+            c.label = std::wstring(Tr(L"Cidade")) + L" " + std::to_wstring(slot + 1);
+            if (slot < (int)cities.size()) c.label += std::wstring(L" : ") + Tr(cities[slot].name.c_str());
+            const auto& regs = Regions();
+            for (size_t r = 0; r < regs.size(); r++) {
+                ctxmenu::Item rg; rg.label = Tr(regs[r].name);
+                for (size_t k = 0; k < regs[r].cities.size(); k++) {
+                    ctxmenu::Item ci; ci.label = Tr(regs[r].cities[k].name);
+                    ci.id = 1000 + slot * 1000 + (int)(r * 100 + k);
+                    ci.checked = slot < (int)cities.size() && cities[slot].name == regs[r].cities[k].name;
+                    rg.sub.push_back(ci);
+                }
+                c.sub.push_back(rg);
+            }
+            items.push_back(c);
+        }
+    }
     if (wd) {
         const wchar_t* nomes[] = { L"Pequeno", L"Médio", L"Grande" };
         const wchar_t tams[] = { L'p', L'm', L'g' };
@@ -1231,6 +1327,20 @@ void Menu(Widget* wd, POINT pt) {  // wd nulo: "Editar Widgets…" da mesa (só 
     if (id == 3) {
         std::wstring exe = shell::dir + L"\\" EXE_WEATHER;
         shell::Abrir(L"open", exe.c_str(), L"--meu-local", shell::dir.c_str(), SW_SHOWNORMAL);
+    } else if (id == 4 && wd) {
+        shell::SetSetting((std::wstring(L"widget.") + wd->id + L".digital").c_str(), Digital(wd->id) ? L"0" : L"1");
+        Paint(*wd);
+    } else if (id >= 1000 && id < 5000 && wd) {  // Relógio Mundial: troca a cidade `slot`
+        int slot = id / 1000 - 1, r = id % 1000 / 100, k = id % 100;
+        const auto& regs = Regions();
+        if (r < (int)regs.size() && k < (int)regs[r].cities.size()) {
+            while ((int)cities.size() <= slot) cities.push_back(cities.empty() ? CityTz{ L"Paris", L"Romance Standard Time" } : cities.back());
+            cities[slot] = { regs[r].cities[k].name, regs[r].cities[k].tz };
+            std::wstring s;
+            for (auto& c : cities) { if (!s.empty()) s += L";"; s += c.name + L"|" + c.tz; }
+            shell::SetSetting(L"relogioCidades", s);
+            Paint(*wd);
+        }
     } else if (id >= 20 && id <= 22 && wd) {  // outro tamanho: a mesma casa, ou a livre mais perto se não couber
         wchar_t t = L"pmg"[id - 20];
         if (t != TamanhoDe(*wd)) {
