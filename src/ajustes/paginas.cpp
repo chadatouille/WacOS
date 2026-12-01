@@ -716,6 +716,9 @@ Page Geral() {
                                       // numa thread: o Finder grava no Registro e o Ajustes esperava até 15 s parado
                                       std::thread([on] { RunHidden(L"\"" + BinDir() + L"\\WacOSFinder.exe\" --quieto --padrao " + (on ? L"on" : L"off")); }).detach();
                                   }, L"Downloads do navegador, \"Mostrar na pasta\" e o Win+E também"),
+                           // Win+E em "Este Computador" (os discos), como o "Este Computador" do Explorador
+                           Toggle(L"Win+E abre Este Computador", [] { return Setting(L"finder_win_e", L"") == L"computador"; },
+                                  [](bool on) { SetSetting(L"finder_win_e", on ? L"computador" : L""); }),
                            // Só o Dock e a barra de menus (modo=dock, shell::SoDock): o resto fica com o Windows. Pastas voltam ao
                            // Explorador (o "Abrir pastas no Finder" de antes é guardado e volta no modo completo). Reinicia o Shell.
                            Popup(L"Modo do WacOS", { L"Completo", L"Só o Dock e a barra de menus" },
@@ -1834,6 +1837,17 @@ Page IlhaDinamica() {
                         [] { std::wstring v = Setting(L"ilha_estilo", L"notch"); return v == L"ilha" ? 1 : v == L"notificacao" ? 2 : 0; },
                         [](int i) { SetSetting(L"ilha_estilo", i == 1 ? L"ilha" : i == 2 ? L"notificacao" : L"notch"); });
         ilha.push_back(est);
+        // no topo ao centro (padrão) ou no canto de baixo à direita (acima da barra de menus quando ela fica embaixo)
+        ilha.push_back(Popup(L"Posição da ilha", { L"No topo, ao centro", L"Embaixo, à direita" },
+                             [] { return Setting(L"ilha_posicao", L"topo") == L"baixo_direita" ? 1 : 0; },
+                             [](int i) { SetSetting(L"ilha_posicao", i == 1 ? L"baixo_direita" : L"topo"); }));
+        // a ilha inteira maior (100 a 250 %): textos, ícones e notificações junto, para ser notada no canto da tela
+        ilha.push_back(Slider(L"Tamanho da ilha", 100, 250, [] { return NumSetting(L"ilha_tamanho", 100); }, SetNum(L"ilha_tamanho"), L"Normal", L"Muito grande"));
+        if (Setting(L"ilha_estilo", L"notch") == L"notch") {  // só no estilo notch
+            ilha.push_back(Toggle(L"Notch maior", on(L"ilha_grande", L"0"), set(L"ilha_grande")));
+            ilha.push_back(Toggle(L"Esconder o notch até o ponteiro chegar perto", on(L"ilha_auto_ocultar", L"0"), set(L"ilha_auto_ocultar"),
+                                  L"Ele aparece com o ponteiro perto do topo, com uma notificação, o volume ou o Caps Lock."));
+        }
         ilha.push_back(Toggle(L"Abrir ao passar o ponteiro", on(L"ilha_passar", L"1"), set(L"ilha_passar")));
         ilha.push_back(Toggle(L"Mostrar notificações na ilha", on(L"ilha_notificacoes", L"1"), set(L"ilha_notificacoes")));
         ilha.push_back(Toggle(L"Mostrar o volume na ilha", on(L"ilha_volume", L"1"), set(L"ilha_volume")));
@@ -1998,12 +2012,17 @@ Page MesaDock() {
                      [](int i) { SetSetting(L"ocultar", i == 1 ? L"1" : i == 2 ? L"inteligente" : i == 3 ? L"desligado" : L"0"); });
     // issue #8 (macOS: "Minimizar janelas no ícone do aplicativo"): a janela minimizada vai para o ícone do app, sem a
     // miniatura entre Downloads e a Lixeira; clicar no ícone traz de volta
+    // Dock sempre visível sem reservar espaço: as janelas maximizadas usam a tela inteira e passam por baixo do Dock
+    Row reserva = Toggle(L"Reservar espaço para o Dock", flag(L"dock_reservar", L"1"), setFlag(L"dock_reservar"));
     Row minIcon = Toggle(L"Minimizar janelas no ícone do aplicativo", flag(L"dock_minimizar_no_icone", L"0"), setFlag(L"dock_minimizar_no_icone"));
     Row anim = Toggle(L"Animar aplicativos ao abrir", flag(L"animar_abertura", L"1"), setFlag(L"animar_abertura"));
     Row ind = Toggle(L"Mostrar indicadores de aplicativos abertos", flag(L"indicadores", L"1"), setFlag(L"indicadores"));
+    // os números dos apps como na barra de tarefas do Windows: badge do WhatsApp e afins, texto da bandeja do Telegram
+    Row cont = Toggle(L"Mostrar os contadores dos apps", flag(L"dock_contadores", L"0"), setFlag(L"dock_contadores"),
+                      L"O número de mensagens que o app mostra na barra de tarefas do Windows (WhatsApp, Telegram e outros).");
     Row dl = Toggle(L"Mostrar a pasta Downloads no Dock", flag(L"dock_downloads", L"1"), setFlag(L"dock_downloads"));
     Row pers = Link(L"Personalizar o Dock…", [] { Push(L"Personalizar o Dock", PersonalizarDock); });
-    p.groups.push_back(G({ size, mag, magSize, pos, monRow, hide, minIcon, anim, ind, dl, pers }, L"Dock"));
+    p.groups.push_back(G({ size, mag, magSize, pos, monRow, hide, reserva, minIcon, anim, ind, cont, dl, pers }, L"Dock"));
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
     // macOS 14+: "Mostrar Itens: Na Mesa" (o mesmo que o menu da mesa "Ocultar Ícones da Mesa")
     Row icons = Toggle(L"Mostrar ícones na mesa", [] { return Setting(L"mesa_icones", L"1") != L"0"; }, [](bool v) { SetSetting(L"mesa_icones", v ? L"1" : L"0"); });

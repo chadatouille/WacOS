@@ -393,8 +393,17 @@ void Reveal() {
         m.src = { vis.left - m.from.left, vis.top - m.from.top, vis.right - m.from.left, vis.bottom - m.from.top };
         int left = vis.left - m.from.left, w = vis.right - vis.left;
         int cx = (vis.left + vis.right) / 2;
-        // para a borda mais perto, deixando uma faixa (as maximizadas também, como no Mac)
-        int nx = cx < mid ? mi.rcWork.left - w + peek : mi.rcWork.right - peek;
+        // para a borda mais perto, deixando uma faixa (as maximizadas também, como no Mac). Com outro monitor
+        // encostado nessa borda, a janela ia parar metade nele (e mostrava a mesa do Windows por trás): vai para a
+        // borda livre; com as duas bordas encostadas em monitores, fica a mais perto (como antes)
+        int cy = std::clamp((int)((vis.top + vis.bottom) / 2), (int)mi.rcMonitor.top, (int)mi.rcMonitor.bottom - 1);
+        auto vizinho = [&](bool esquerda) {
+            POINT q{ esquerda ? mi.rcMonitor.left - 1 : mi.rcMonitor.right, cy };
+            return MonitorFromPoint(q, MONITOR_DEFAULTTONULL) != nullptr;
+        };
+        bool paraEsquerda = cx < mid;
+        if (vizinho(paraEsquerda) && !vizinho(!paraEsquerda)) paraEsquerda = !paraEsquerda;
+        int nx = paraEsquerda ? mi.rcWork.left - w + peek : mi.rcWork.right - peek;
         m.to = m.from;
         OffsetRect(&m.to, nx - left - m.from.left, 0);
         g_moved.push_back(m);

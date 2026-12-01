@@ -19,6 +19,8 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
+#include <commdlg.h>  // ChooseColor: a cor própria da marcação
+#pragma comment(lib, "comdlg32.lib")
 #include <dwmapi.h>
 #include <algorithm>
 #include <atomic>
@@ -95,7 +97,7 @@ std::vector<std::pair<int, D2D1_RECT_F>> g_thumbHits;
 
 // ---- marcação (Marcar do Mac): os traços ficam nas unidades da página (pixels da imagem / pontos do PDF)
 enum Tool { T_PEN, T_HILITE, T_RECT, T_OVAL, T_ARROW, T_TEXT, T_SIGN, T_CROP, T_COUNT };
-struct Ann { int page; int tool; D2D1_COLOR_F col; std::vector<D2D1_POINT_2F> pts; std::wstring text; };
+struct Ann { int page; int tool; D2D1_COLOR_F col; std::vector<D2D1_POINT_2F> pts; std::wstring text; float w = 1; };  // w: espessura (×)
 std::vector<Ann> g_anns;
 bool g_markup = false, g_drawing = false, g_dirty = false;
 int g_tool = T_PEN, g_color = 1;
@@ -104,9 +106,17 @@ std::vector<BYTE> g_imgPx; UINT g_imgW = 0, g_imgH = 0;   // a imagem aberta (re
 std::vector<std::vector<D2D1_POINT_2F>> g_sign;          // assinatura guardada (0..1 na largura)
 bool g_signCapture = false; size_t g_signFrom = 0;       // desenhando a assinatura (os traços desde g_signFrom)
 HWND g_text; WNDPROC g_textOld; D2D1_POINT_2F g_textAt; int g_textPage = -1;
-struct MBtn { int kind, arg; D2D1_RECT_F r; };           // kind: 0 ferramenta, 1 cor, 2 desfazer, 3 concluir
+struct MBtn { int kind, arg; D2D1_RECT_F r; };           // kind: 0 ferramenta, 1 cor, 2 desfazer, 3 concluir, 4 espessura
 std::vector<MBtn> g_mbtns;
 const D2D1_COLOR_F COLORS[] = { { 0, 0, 0, 1 }, { 1, 0.23f, 0.19f, 1 }, { 1, 0.58f, 0, 1 }, { 1, 0.8f, 0, 1 }, { 0.2f, 0.78f, 0.35f, 1 }, { 0, 0.48f, 1, 1 }, { 1, 1, 1, 1 } };
+// cor própria (g_color == COR_PROPRIA): escolhida no seletor de cores do Windows (matiz) ou digitada em hexadecimal
+const int COR_PROPRIA = 7;
+D2D1_COLOR_F g_custom{ 0.69f, 0.32f, 0.87f, 1 };
+D2D1_COLOR_F ColorNow() { return g_color == COR_PROPRIA ? g_custom : COLORS[g_color]; }
+// espessura dos traços (caneta, marca-texto, formas, seta): fina, normal, grossa, muito grossa
+const float ESPESSURAS[] = { 0.5f, 1.f, 2.f, 4.f };
+int g_esp = 1;
+HWND g_hex; WNDPROC g_hexOld;  // o campo "#RRGGBB" na barra da marcação
 
 // ---- thread do PDF: abre o documento e desenha as páginas pedidas
 struct Job { int gen; int page; int width; };
@@ -398,7 +408,7 @@ void DrawAnn(ID2D1RenderTarget* rt, const Ann& a, D2D1_RECT_F r, float z) {
     auto P = [&](D2D1_POINT_2F p) { return D2D1::Point2F(r.left + p.x * z, r.top + p.y * z); };
     ID2D1StrokeStyle* round = nullptr;
     g_d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
-    float w = (a.tool == T_HILITE ? 16.f : a.tool == T_SIGN ? 2.2f : 3.f) * z;
+    float w = (a.tool == T_HILITE ? 16.f : a.tool == T_SIGN ? 2.2f : 3.f) * z * (a.w > 0 ? a.w : 1.f);
     if (a.tool == T_PEN || a.tool == T_HILITE || a.tool == T_SIGN) {
         ID2D1PathGeometry* g = nullptr;
         g_d2d->CreatePathGeometry(&g);
@@ -418,7 +428,7 @@ void DrawAnn(ID2D1RenderTarget* rt, const Ann& a, D2D1_RECT_F r, float z) {
         else if (a.tool == T_OVAL) rt->DrawEllipse(D2D1::Ellipse({ (rr.left + rr.right) / 2, (rr.top + rr.bottom) / 2 }, (rr.right - rr.left) / 2, (rr.bottom - rr.top) / 2), b, w);
         else if (a.tool == T_ARROW) {
             rt->DrawLine(p0, p1, b, w, round);
-            float ang = std::atan2(p1.y - p0.y, p1.x - p0.x), L = 14 * z;
+            float ang = std::atan2(p1.y - p0.y, p1.x - p0.x), L = 14 * z * std::max(1.f, std::sqrt(a.w > 0 ? a.w : 1.f));  // ponta cresce com o traço
             for (float s : { 0.5f, -0.5f }) rt->DrawLine(p1, { p1.x - L * std::cos(ang + s), p1.y - L * std::sin(ang + s) }, b, w, round);
         } else if (a.tool == T_CROP) {
             ID2D1SolidColorBrush* dim = nullptr; rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.45f), &dim);
@@ -523,7 +533,7 @@ void CommitText() {
     int n = GetWindowTextLengthW(g_text);
     std::wstring t(n, L'\0'); GetWindowTextW(g_text, t.data(), n + 1);
     HWND h = g_text; g_text = nullptr; DestroyWindow(h);
-    if (!t.empty() && g_textPage >= 0) { g_anns.push_back({ g_textPage, T_TEXT, COLORS[g_color], { g_textAt }, t }); g_dirty = true; }
+    if (!t.empty() && g_textPage >= 0) { g_anns.push_back({ g_textPage, T_TEXT, ColorNow(), { g_textAt }, t }); g_dirty = true; }
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 void StartText(int page, D2D1_POINT_2F at, float sx, float sy) {
@@ -536,6 +546,35 @@ void StartText(int page, D2D1_POINT_2F at, float sx, float sy) {
     SendMessageW(g_text, WM_SETFONT, (WPARAM)font, TRUE);
     g_textOld = (WNDPROC)SetWindowLongPtrW(g_text, GWLP_WNDPROC, (LONG_PTR)TextProc);
     SetFocus(g_text);
+}
+
+// A imagem como está na janela: a imagem toda (com rotação e recorte) ou a página atual do PDF, com a marcação por cima.
+// Usada ao exportar e no "Copiar Imagem" (que antes relia o arquivo do disco e saía sem os desenhos). nullptr se a
+// página ainda está carregando. opaco: fundo branco (JPEG); senão transparente.
+IWICBitmap* RenderMarked(bool opaco) {
+    if (g_pages.empty()) return nullptr;
+    if (!g_pdf && g_rot) BakeRotation();
+    int page = g_pdf ? CurrentPage() : 0;
+    Page& pg = g_pages[page];
+    const std::vector<BYTE>& src = g_pdf ? pg.px : g_imgPx;
+    UINT W = g_pdf ? pg.pw : g_imgW, H = g_pdf ? pg.ph : g_imgH;
+    if (src.empty() || !W || !H) return nullptr;
+    IWICBitmap* wb = nullptr; ID2D1RenderTarget* rt = nullptr; ID2D1Bitmap* img = nullptr;
+    bool ok = SUCCEEDED(g_wic->CreateBitmap(W, H, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &wb)) &&
+              SUCCEEDED(g_d2d->CreateWicBitmapRenderTarget(wb, D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96), &rt)) &&
+              SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(W, H), src.data(), W * 4, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &img));
+    if (ok) {
+        rt->BeginDraw();
+        rt->Clear(D2D1::ColorF(1, 1, 1, opaco ? 1.f : 0.f));
+        rt->DrawBitmap(img, D2D1::RectF(0, 0, (float)W, (float)H));
+        float z = W / pg.w;
+        for (auto& a : g_anns) if (a.page == page) DrawAnn(rt, a, D2D1::RectF(0, 0, (float)W, (float)H), z);
+        if (g_drawing && g_cur.page == page) DrawAnn(rt, g_cur, D2D1::RectF(0, 0, (float)W, (float)H), z);
+        ok = SUCCEEDED(rt->EndDraw());
+    }
+    if (img) img->Release(); if (rt) rt->Release();
+    if (!ok && wb) { wb->Release(); wb = nullptr; }
+    return wb;
 }
 
 // exporta (imagem: a imagem toda; PDF: a página atual) com a marcação, em PNG ou JPEG
@@ -559,19 +598,8 @@ void Export() {
     d->Release();
     if (out.empty()) return;
     bool jpg = !_wcsicmp(PathFindExtensionW(out.c_str()), L".jpg") || !_wcsicmp(PathFindExtensionW(out.c_str()), L".jpeg");
-    IWICBitmap* wb = nullptr; ID2D1RenderTarget* rt = nullptr; IWICBitmap* srcBmp = nullptr; ID2D1Bitmap* img = nullptr;
-    bool ok = SUCCEEDED(g_wic->CreateBitmap(W, H, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &wb)) &&
-              SUCCEEDED(g_d2d->CreateWicBitmapRenderTarget(wb, D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96), &rt)) &&
-              SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(W, H), src.data(), W * 4, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &img));
-    if (ok) {
-        rt->BeginDraw();
-        rt->Clear(D2D1::ColorF(1, 1, 1, jpg ? 1.f : 0.f));
-        rt->DrawBitmap(img, D2D1::RectF(0, 0, (float)W, (float)H));
-        float z = W / pg.w;
-        for (auto& a : g_anns) if (a.page == page) DrawAnn(rt, a, D2D1::RectF(0, 0, (float)W, (float)H), z);
-        ok = SUCCEEDED(rt->EndDraw());
-    }
-    if (img) img->Release(); if (rt) rt->Release(); (void)srcBmp;
+    IWICBitmap* wb = RenderMarked(jpg);
+    bool ok = wb != nullptr;
     if (ok) {
         IWICStream* st = nullptr; IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* fe = nullptr;
         ok = SUCCEEDED(g_wic->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(out.c_str(), GENERIC_WRITE)) &&
@@ -592,12 +620,67 @@ void Export() {
     else MessageBoxW(g_wnd, Tr(L"Não foi possível exportar."), Tr(L"Pré-Visualização"), MB_OK | MB_ICONERROR);
 }
 
+// ---- cor própria: o campo "#RRGGBB" e o seletor de cores do Windows (com matiz, saturação e luminosidade)
+void SetHexText() {
+    if (!g_hex) return;
+    wchar_t b[16];
+    swprintf_s(b, L"#%02X%02X%02X", (int)std::lround(g_custom.r * 255), (int)std::lround(g_custom.g * 255), (int)std::lround(g_custom.b * 255));
+    SetWindowTextW(g_hex, b);
+}
+
+// "#A1B2C3", "A1B2C3" ou "#ABC" -> a cor; false se não for hexadecimal
+bool ParseHex(std::wstring s, D2D1_COLOR_F& out) {
+    while (!s.empty() && iswspace(s.back())) s.pop_back();
+    size_t a = 0; while (a < s.size() && (iswspace(s[a]) || s[a] == L'#')) a++;
+    s = s.substr(a);
+    if (s.size() == 3) s = { s[0], s[0], s[1], s[1], s[2], s[2] };
+    if (s.size() != 6 || s.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) return false;
+    unsigned v = wcstoul(s.c_str(), nullptr, 16);
+    out = { ((v >> 16) & 255) / 255.f, ((v >> 8) & 255) / 255.f, (v & 255) / 255.f, 1 };
+    return true;
+}
+
+LRESULT CALLBACK HexProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CHAR && (w == VK_RETURN || w == VK_ESCAPE)) { SetFocus(g_wnd); return 0; }  // sem o "bip" do Enter
+    LRESULT r = CallWindowProcW(g_hexOld, h, m, w, l);
+    if (m == WM_CHAR || m == WM_PASTE || m == WM_CUT || m == WM_CLEAR) {  // cor nova a cada tecla, quando já é um hexadecimal válido
+        wchar_t b[32] = {}; GetWindowTextW(h, b, 32);
+        D2D1_COLOR_F c;
+        if (ParseHex(b, c)) { g_custom = c; g_color = COR_PROPRIA; InvalidateRect(g_wnd, nullptr, FALSE); }
+    }
+    if (m == WM_KILLFOCUS) SetHexText();  // texto inválido volta para a cor atual
+    return r;
+}
+
+void PickColor(HWND owner) {
+    static COLORREF custom[16];
+    CHOOSECOLORW cc{ sizeof(cc) };
+    cc.hwndOwner = owner;
+    cc.rgbResult = RGB((int)std::lround(g_custom.r * 255), (int)std::lround(g_custom.g * 255), (int)std::lround(g_custom.b * 255));
+    cc.lpCustColors = custom;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
+    if (ChooseColorW(&cc)) {
+        g_custom = { GetRValue(cc.rgbResult) / 255.f, GetGValue(cc.rgbResult) / 255.f, GetBValue(cc.rgbResult) / 255.f, 1 };
+        SetHexText();
+    }
+    g_color = COR_PROPRIA;  // abrir o seletor já escolhe a cor própria (mesmo cancelando)
+}
+
 void SetMarkup(bool on) {
     if (on == g_markup) return;
     CommitText(); EndSignCapture();
     g_markup = on;
     TB = on ? TOOLH + MB : TOOLH;
     if (on) { BakeRotation(); LoadSign(); }
+    if (on && !g_hex) {
+        g_hex = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_UPPERCASE | ES_CENTER, 0, 0, 1, 1, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        static HFONT font;
+        if (!font) font = CreateFontW(-(int)std::lround(13 * Sc()), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+        SendMessageW(g_hex, WM_SETFONT, (WPARAM)font, TRUE);
+        SendMessageW(g_hex, EM_SETLIMITTEXT, 7, 0);
+        g_hexOld = (WNDPROC)SetWindowLongPtrW(g_hex, GWLP_WNDPROC, (LONG_PTR)HexProc);
+        SetHexText();
+    } else if (!on && g_hex) { DestroyWindow(g_hex); g_hex = nullptr; }
     ClampScroll();
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
@@ -622,13 +705,39 @@ void PaintMarkupBar(bool dark, float W) {
         x += 36;
     }
     x += 14;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i <= COR_PROPRIA; i++) {
         D2D1_POINT_2F c{ x + 11, cy };
-        g_br->SetColor(COLORS[i]); g_rt->FillEllipse(D2D1::Ellipse(c, 9, 9), g_br);
-        g_br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.3f) : D2D1::ColorF(0, 0, 0, 0.25f)); g_rt->DrawEllipse(D2D1::Ellipse(c, 9, 9), g_br, 1);
+        if (i == COR_PROPRIA) {  // a cor própria: anel com as cores do arco-íris em volta (abre o seletor do Windows)
+            for (int k = 0; k < 12; k++) {
+                float a0 = k * 6.2832f / 12, a1 = (k + 1) * 6.2832f / 12, hh = k / 12.f * 6;
+                float r = std::clamp(std::fabs(hh - 3) - 1, 0.f, 1.f), gg = std::clamp(2 - std::fabs(hh - 2), 0.f, 1.f), bb = std::clamp(2 - std::fabs(hh - 4), 0.f, 1.f);
+                g_br->SetColor(D2D1::ColorF(r, gg, bb, 1));
+                g_rt->DrawLine({ c.x + 9 * std::cos(a0), c.y + 9 * std::sin(a0) }, { c.x + 9 * std::cos(a1), c.y + 9 * std::sin(a1) }, g_br, 3);
+            }
+            g_br->SetColor(g_custom); g_rt->FillEllipse(D2D1::Ellipse(c, 6, 6), g_br);
+        } else {
+            g_br->SetColor(COLORS[i]); g_rt->FillEllipse(D2D1::Ellipse(c, 9, 9), g_br);
+            g_br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.3f) : D2D1::ColorF(0, 0, 0, 0.25f)); g_rt->DrawEllipse(D2D1::Ellipse(c, 9, 9), g_br, 1);
+        }
         if (i == g_color) { g_br->SetColor(D2D1::ColorF(0.04f, 0.52f, 1, 1)); g_rt->DrawEllipse(D2D1::Ellipse(c, 12.5f, 12.5f), g_br, 2); }
         g_mbtns.push_back({ 1, i, D2D1::RectF(x, cy - 12, x + 22, cy + 12) });
         x += 28;
+    }
+    // o campo "#RRGGBB" (janela EDIT de verdade, posicionada aqui)
+    if (g_hex) {
+        float s = Sc();
+        SetWindowPos(g_hex, nullptr, (int)std::lround((x + 4) * s), (int)std::lround((cy - 11) * s), (int)std::lround(78 * s), (int)std::lround(22 * s), SWP_NOZORDER | SWP_NOACTIVATE);
+        x += 90;
+    }
+    x += 10;
+    for (int i = 0; i < 4; i++) {  // espessura: quatro bolinhas de tamanhos crescentes
+        D2D1_RECT_F r = D2D1::RectF(x, cy - 14, x + 26, cy + 14);
+        if (i == g_esp) { g_br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.18f) : D2D1::ColorF(0, 0, 0, 0.10f)); g_rt->FillRoundedRectangle(D2D1::RoundedRect(r, 6, 6), g_br); }
+        g_br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.85f) : D2D1::ColorF(0, 0, 0, 0.75f));
+        float rad = 1.5f + i * 1.8f;
+        g_rt->FillEllipse(D2D1::Ellipse({ x + 13, cy }, rad, rad), g_br);
+        g_mbtns.push_back({ 4, i, r });
+        x += 30;
     }
     x += 14;
     D2D1_RECT_F u = D2D1::RectF(x, cy - 14, x + 32, cy + 14);
@@ -842,7 +951,96 @@ void Action(int id) {
     }
 }
 
+// ---- Botão direito na imagem: "Copiar Imagem", "Mostrar na Pasta" e o menu do arquivo do Windows (Copiar, Abrir com,
+// Enviar para, Compartilhar, Propriedades...), como no Fotos. O IContextMenu3 fica guardado enquanto o menu está aberto
+// para os submenus que o Windows monta na hora ("Abrir com", "Enviar para").
+IContextMenu3* g_cm3;
+
+// A imagem do arquivo na área de transferência: bitmap (CF_DIB, 32 bits) e, para PNG, o arquivo como "PNG" (mantém a
+// transparência nos apps que aceitam, como navegadores e mensageiros)
+// A imagem é a que está na janela (RenderMarked: com os desenhos, o recorte e a rotação), não o arquivo do disco.
+bool CopyImage(HWND h) {
+    IWICBitmap* wb = RenderMarked(false);
+    if (!wb) return false;
+    UINT w = 0, hh = 0; wb->GetSize(&w, &hh);
+    size_t bytes = (size_t)w * hh * 4;
+    HGLOBAL dib = w && hh ? GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + bytes) : nullptr;
+    if (!dib) { wb->Release(); return false; }
+    auto* bi = (BITMAPINFOHEADER*)GlobalLock(dib);
+    *bi = { sizeof(BITMAPINFOHEADER), (LONG)w, -(LONG)hh, 1, 32, BI_RGB, (DWORD)bytes };  // de cima para baixo
+    bool ok = SUCCEEDED(wb->CopyPixels(nullptr, w * 4, (UINT)bytes, (BYTE*)(bi + 1)));
+    GlobalUnlock(dib);
+    if (!ok) { GlobalFree(dib); wb->Release(); return false; }
+    // o PNG, codificado na memória a partir da mesma imagem (com transparência)
+    HGLOBAL png = nullptr;
+    IStream* ms = nullptr;
+    if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, FALSE, &ms))) {
+        IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* fe = nullptr; IWICFormatConverter* cv = nullptr;
+        WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+        bool pok = SUCCEEDED(g_wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && SUCCEEDED(enc->Initialize(ms, WICBitmapEncoderNoCache)) &&
+                   SUCCEEDED(enc->CreateNewFrame(&fe, nullptr)) && SUCCEEDED(fe->Initialize(nullptr)) && SUCCEEDED(fe->SetSize(w, hh)) &&
+                   SUCCEEDED(fe->SetPixelFormat(&fmt)) && SUCCEEDED(g_wic->CreateFormatConverter(&cv)) &&
+                   SUCCEEDED(cv->Initialize(wb, fmt, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+                   SUCCEEDED(fe->WriteSource(cv, nullptr)) && SUCCEEDED(fe->Commit()) && SUCCEEDED(enc->Commit());
+        if (cv) cv->Release(); if (fe) fe->Release(); if (enc) enc->Release();
+        if (pok) GetHGlobalFromStream(ms, &png);
+        else { HGLOBAL g = nullptr; if (SUCCEEDED(GetHGlobalFromStream(ms, &g))) GlobalFree(g); }
+        ms->Release();
+    }
+    wb->Release();
+    if (!OpenClipboard(h)) { GlobalFree(dib); if (png) GlobalFree(png); return false; }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_DIB, dib)) GlobalFree(dib);
+    if (png && !SetClipboardData(RegisterClipboardFormatW(L"PNG"), png)) GlobalFree(png);
+    CloseClipboard();
+    return true;
+}
+
+void ShowInFolder() {
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(SHParseDisplayName(g_path.c_str(), nullptr, &pidl, 0, nullptr))) { SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0); CoTaskMemFree(pidl); }
+}
+
+void FileMenu(HWND h, POINT scr) {
+    if (g_path.empty()) return;
+    enum { ID_COPYIMG = 1, ID_FOLDER = 2, ID_FIRST = 100, ID_LAST = 0x7FFF };
+    HMENU m = CreatePopupMenu();
+    if (!g_pdf) AppendMenuW(m, MF_STRING, ID_COPYIMG, Tr(L"Copiar Imagem"));
+    AppendMenuW(m, MF_STRING, ID_FOLDER, Tr(L"Mostrar na Pasta"));
+    IContextMenu* cm = nullptr;
+    IShellItem* si = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(g_path.c_str(), nullptr, IID_PPV_ARGS(&si)))) {
+        si->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&cm));
+        si->Release();
+    }
+    if (cm) {
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        if (FAILED(cm->QueryContextMenu(m, GetMenuItemCount(m), ID_FIRST, ID_LAST, CMF_NORMAL))) { cm->Release(); cm = nullptr; }
+        else cm->QueryInterface(IID_PPV_ARGS(&g_cm3));
+    }
+    int id = (int)TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, scr.x, scr.y, h, nullptr);
+    if (g_cm3) { g_cm3->Release(); g_cm3 = nullptr; }
+    if (id == ID_COPYIMG) CopyImage(h);
+    else if (id == ID_FOLDER) ShowInFolder();
+    else if (id >= ID_FIRST && cm) {
+        CMINVOKECOMMANDINFOEX ci{ sizeof(ci) };
+        ci.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
+        ci.hwnd = h;
+        ci.lpVerb = MAKEINTRESOURCEA(id - ID_FIRST);
+        ci.lpVerbW = MAKEINTRESOURCEW(id - ID_FIRST);
+        ci.nShow = SW_SHOWNORMAL;
+        ci.ptInvoke = scr;
+        cm->InvokeCommand((CMINVOKECOMMANDINFO*)&ci);
+    }
+    if (cm) cm->Release();
+    DestroyMenu(m);
+}
+
 LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (g_cm3 && (m == WM_INITMENUPOPUP || m == WM_DRAWITEM || m == WM_MEASUREITEM || m == WM_MENUCHAR)) {  // submenus do Windows
+        LRESULT r = 0;
+        if (SUCCEEDED(g_cm3->HandleMenuMsg2(m, w, l, &r))) return m == WM_INITMENUPOPUP ? 0 : r;
+    }
     if (g_unified && m == WM_NCCALCSIZE && w) {  // macOS 27: sem a barra de cima do Windows (as bordas ficam)
         auto* p = (NCCALCSIZE_PARAMS*)l;
         LONG top = p->rgrc[0].top;
@@ -918,7 +1116,8 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         for (auto& b : g_mbtns) if (x >= b.r.left && x < b.r.right && y >= b.r.top && y < b.r.bottom) {
             CommitText();
             if (b.kind == 0) { if (g_tool == T_SIGN && b.arg != T_SIGN) EndSignCapture(); g_tool = b.arg; }
-            else if (b.kind == 1) g_color = b.arg;
+            else if (b.kind == 1) { if (b.arg == COR_PROPRIA) PickColor(h); else g_color = b.arg; }
+            else if (b.kind == 4) g_esp = b.arg;
             else if (b.kind == 2) { if (!g_anns.empty()) { g_anns.pop_back(); g_dirty = true; } }
             else if (b.kind == 3) SetMarkup(false);
             InvalidateRect(h, nullptr, FALSE);
@@ -935,7 +1134,8 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 g_dirty = true; InvalidateRect(h, nullptr, FALSE); return 0;
             }
             if (g_tool == T_SIGN && !g_signCapture) { g_signCapture = true; g_signFrom = g_anns.size(); }
-            g_cur = Ann{ pg, g_tool, g_tool == T_SIGN ? COLORS[0] : g_tool == T_HILITE && g_color == 0 ? COLORS[3] : COLORS[g_color], { pt } };
+            g_cur = Ann{ pg, g_tool, g_tool == T_SIGN ? COLORS[0] : g_tool == T_HILITE && g_color == 0 ? COLORS[3] : ColorNow(), { pt } };
+            if (g_tool != T_SIGN && g_tool != T_TEXT && g_tool != T_CROP) g_cur.w = ESPESSURAS[g_esp];
             if (g_tool != T_PEN && g_tool != T_HILITE && g_tool != T_SIGN) g_cur.pts.push_back(pt);
             g_drawing = true; SetCapture(h);
             return 0;
@@ -974,7 +1174,12 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_drag) { g_drag = false; ReleaseCapture(); }
         return 0;
     case WM_RBUTTONUP:  // assinatura: botão direito desenha outra
-        if (g_markup && g_tool == T_SIGN) { g_sign.clear(); g_signCapture = false; InvalidateRect(h, nullptr, FALSE); }
+        if (g_markup && g_tool == T_SIGN) { g_sign.clear(); g_signCapture = false; InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (!g_drawing && GET_Y_LPARAM(l) / Sc() > TB) {  // na página: o menu do arquivo (Copiar Imagem, Abrir com...)
+            CommitText();  // o texto que estava sendo digitado entra na imagem copiada
+            POINT p{ GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ClientToScreen(h, &p);
+            FileMenu(h, p);
+        }
         return 0;
     case WM_APP + 9: if (g_text && GetFocus() != g_text) CommitText(); return 0;
     case WM_LBUTTONDBLCLK: {  // duplo clique na página: alterna entre ajustar e tamanho real
@@ -995,6 +1200,7 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (ctrl) switch (w) {
             case 'O': OpenDialog(); return 0;
             case 'S': Export(); return 0;
+            case 'C': if (!g_pdf) { CommitText(); CopyImage(h); } return 0;  // a imagem com os desenhos, como o "Copiar Imagem"
             case 'Z': if (g_markup && !g_anns.empty()) { g_anns.pop_back(); g_dirty = true; InvalidateRect(h, nullptr, FALSE); } return 0;
             case 'A': if (GetKeyState(VK_SHIFT) < 0) { SetMarkup(!g_markup); return 0; } break;
             case 'W': PostMessageW(h, WM_CLOSE, 0, 0); return 0;

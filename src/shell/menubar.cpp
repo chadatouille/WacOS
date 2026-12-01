@@ -2800,7 +2800,7 @@ bool menubar::Embaixo() {
     static bool cabia = true;
     RECT v; MONITORINFO mi{ sizeof(mi) };
     POINT pt; GetCursorPos(&pt);
-    if (dock::Vidro(&v) && !PtInRect(&v, pt) && GetMonitorInfoW(prim, &mi)) {  // ampliado pelo ponteiro: não conta
+    if (dock::VidroPrincipal(&v) && !PtInRect(&v, pt) && GetMonitorInfoW(prim, &mi)) {  // ampliado pelo ponteiro: não conta
         float sc = GetDpiForWindow(dock::Hwnd()) / 96.f;
         float esq = (v.left - mi.rcMonitor.left) / sc, dir = (mi.rcMonitor.right - v.right) / sc;
         float precisa = cabia ? 150.f : 180.f;  // maçã + nome do app à esquerda; relógio e Central à direita
@@ -2810,7 +2810,7 @@ bool menubar::Embaixo() {
 }
 int menubar::ReservedBottom(HMONITOR mon) {
     if (!menubar::Embaixo() || mon != MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY)) return 0;
-    return std::max(dock::ReservedHeight(), HeightOn(mon));  // com o Dock oculto sobra a altura da barra
+    return std::max(dock::ReservedHeightPrincipal(), HeightOn(mon));  // com o Dock oculto sobra a altura da barra
 }
 int menubar::TopInset() { return menubar::Embaixo() ? 0 : Height(); }
 

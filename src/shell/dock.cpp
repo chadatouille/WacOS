@@ -45,6 +45,7 @@ bool g_magnify = false;
 bool g_autohide = false;
 bool g_desligado = false;      // ocultar=desligado (issue #179): o Dock nunca aparece e não reserva espaço
 bool g_smart = false;        // ocultação inteligente: só esconde quando uma janela encosta no Dock
+bool g_semReserva = false;   // dock_reservar=0: o Dock fica sempre visível, mas não tira espaço das janelas (elas passam por baixo)
 // Proporções medidas no vídeo do Sequoia (ícone de 80 px): os ícones encostam uns nos outros
 // (o espaço é a margem do próprio desenho), o fundo é o ícone + ~9% embaixo (onde fica o ponto),
 // ~4% dos lados e fica a ~10% da borda da tela; o separador ocupa meio ícone.
@@ -1104,6 +1105,31 @@ HWINEVENTHOOK g_fgHook;
 long long NowFt() { FILETIME f; GetSystemTimeAsFileTime(&f); return ((long long)f.dwHighDateTime << 32) | f.dwLowDateTime; }
 std::wstring LowerS(std::wstring s) { for (auto& c : s) c = towlower(c); return s; }
 
+// O número do próprio app, como na barra de tarefas do Windows (selos.cpp): o badge dos apps do pacote (WhatsApp) e o
+// número no texto do ícone da bandeja do mesmo .exe (Telegram). Ajuste dock_contadores=1 liga (desligado por padrão).
+std::wstring ExeDaJanela(HWND h) {
+    static std::map<HWND, std::wstring> cache;
+    if (auto it = cache.find(h); it != cache.end()) return it->second;
+    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+    std::wstring exe;
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t b[MAX_PATH]; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(p, 0, b, &n)) exe = LowerS(std::wstring(b, n));
+        CloseHandle(p);
+    }
+    if (cache.size() > 256) cache.clear();
+    return cache[h] = exe;
+}
+int SistemaCount(const App& a) {
+    if (shell::Setting(L"dock_contadores", L"0") != L"1") return 0;
+    int n = 0;
+    if (a.id.rfind(L"aumid:", 0) == 0) n = selos::DoApp(a.id.substr(6));
+    if (!a.exe.empty() && a.exe.find(L"\\windowsapps\\") == std::wstring::npos)
+        for (auto& t : tray::icons)
+            if (!t.hidden && !t.tip.empty() && ExeDaJanela(t.hwnd) == a.exe) n = std::max(n, selos::DoTexto(t.tip));
+    return n;
+}
+
 int BadgeCount(const App& a) {
     if (a.finder) return 0;
     int title = 0;
@@ -1135,7 +1161,7 @@ int BadgeCount(const App& a) {
                      (!stem.empty() && stem.size() >= 4 && (app == stem || au.find(stem) != std::wstring::npos));
         if (match) toasts++;
     }
-    return std::max(title, toasts);
+    return std::max({ title, toasts, SistemaCount(a) });
 }
 
 // ib: o corpo visível do ícone (sem a margem dos PNGs do pacote)
@@ -2269,11 +2295,15 @@ bool dock::Vidro(RECT* out) {
     return GetMonitorInfoW(MonitorFromRect(out, MONITOR_DEFAULTTONEAREST), &mi) && IntersectRect(&x, out, &mi.rcMonitor) && EqualRect(&x, out);
 }
 HMONITOR dock::MonitorHandle() { UseDock scope(g_primaryDock); return DockMon(); }
+// A barra de menus embaixo mede o Dock principal. Chamada durante o desenho do Dock de outro monitor (Dock em todos
+// os monitores), a medida vinha do Dock de lá, fora do monitor principal, e a barra subia para o topo sem motivo.
+bool dock::VidroPrincipal(RECT* out) { UseDock scope(g_primaryDock); return dock::Vidro(out); }
+int dock::ReservedHeightPrincipal() { UseDock scope(g_primaryDock); return dock::ReservedHeight(); }
 
 int dock::Posicao() { return Pos(); }
 
 int dock::ReservedHeight() {  // a espessura do Dock na borda dele (embaixo, à esquerda ou à direita: dock::Posicao)
-    if (!View().icons || g_autohide || g_desligado) return 0;
+    if (!View().icons || g_autohide || g_desligado || g_semReserva) return 0;
     // + a folga (dock_folga): no Mac a janela maximizada encosta no Dock. A folga fixa de 4 pt (issue #8) deixava o
     // Dock "descolado" da janela (21/11/2026); agora é opcional, 0 por padrão. Na escala da tela; com o Dock oculto
     // (automático ou inteligente) não há reserva nem folga
@@ -2288,6 +2318,7 @@ static void ReadSettings() {
     g_autohide = oc == L"1" || oc == L"inteligente";
     g_desligado = oc == L"desligado";
     g_smart = oc == L"inteligente";
+    g_semReserva = shell::Setting(L"dock_reservar", L"1") == L"0";
     View().tile = g_tileWant = std::clamp(View().tile, 16.f, 128.f);
     g_large = std::clamp(g_large, View().tile, 256.f);
     // personalização (vazio = o padrão do Mac)

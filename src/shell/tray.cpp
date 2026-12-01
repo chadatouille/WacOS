@@ -90,6 +90,8 @@ static BOOL OnNotify(DWORD msg, const NotifyIconData32& n) {
     default: return FALSE;
     }
     if (g_changed) g_changed();
+    // o texto do ícone pode trazer o contador do app ("Telegram Desktop (7532)"): o badge do Dock acompanha (selos.cpp)
+    if (msg == NIM_DELETE || ((msg == NIM_ADD || msg == NIM_MODIFY) && (n.uFlags & NIF_TIP))) dock::BadgesChanged();
     ilha::PrivacidadeMudou();  // o ícone de privacidade do Windows pode ter entrado, mudado ou saído
     return TRUE;
 }

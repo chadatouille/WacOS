@@ -61,7 +61,8 @@ namespace {
 const UINT WM_IL_FRAME = WM_APP + 1, WM_IL_MEDIA = WM_APP + 2, WM_IL_CAPS = WM_APP + 3, WM_IL_PRIV = WM_APP + 4, WM_IL_DOWN = WM_APP + 5, WM_IL_BRI = WM_APP + 6;
 const UINT_PTR TM_HOVER = 1, TM_LEAVE = 2, TM_PEEK = 3, TM_HUD = 4, TM_EQ = 5, TM_PAUSE = 6, TM_GONE = 7, TM_TICK = 8, TM_STATS = 9, TM_CAPS = 10, TM_OLA = 11,
                 TM_FULL = 12,  // conferência da tela cheia que ficou para depois (ilha::SetFullscreen)
-                TM_ARRASTO = 13, TM_TEMPOFF = 14;  // Ilha desligada: arrasto de arquivo até o topo (issue #40)
+                TM_ARRASTO = 13, TM_TEMPOFF = 14,
+                TM_NEAR = 15;  // ilha_auto_ocultar: o ponteiro chegou perto do notch?  // Ilha desligada: arrasto de arquivo até o topo (issue #40)
 // Ilha desligada (ilha=0) e "Mostrar ao arrastar arquivos" ligado (ilha_arrastar, padrão 1): enquanto o botão do mouse
 // está apertado e andando, uma faixa invisível (alfa 1) fica no lugar do notch. Com o mouse capturado por quem arrasta ela
 // não pega clique nenhum; um arquivo arrastado até ela liga a Ilha por um tempo (g_temp), já aberta na Estante, e ela
@@ -113,6 +114,11 @@ bool g_shotClip;             // o aviso da Captura de Tela: copiada (true) ou sa
 DWORD g_copyAt;              // última vez que mostrou (apps que regravam a área de transferência em rajada)
 Style g_style = S_NOTCH;
 float g_barPt = 24;          // altura da barra de menus (pt)
+bool g_auto = false;         // ilha_auto_ocultar=1 (notch): escondido até o ponteiro chegar perto, um aviso ou o Caps Lock
+bool g_near = false;         // o ponteiro está perto do notch (TM_NEAR)
+bool g_grande = false;       // ilha_grande=1: notch maior
+float NotchW() { return g_grande ? 250.f : NOTCH_W; }
+float NotchH() { return g_grande ? g_barPt + 8.f : g_barPt; }
 bool g_full;                 // app em tela cheia no monitor principal (ou tela travada): some
 bool g_shown;
 Mode g_mode = M_HIDDEN, g_prev = M_HIDDEN;
@@ -194,7 +200,10 @@ HitId g_hoverHit = H_NONE; int g_hoverArg = -1;
 HitId g_pressHit = H_NONE; int g_pressArg = -1; POINT g_pressPt;
 double g_flashAt; int g_flashClip = -1;  // "Copiado" no item clicado
 
-float Sc() { return ui::Scale(g_wnd); }
+// ilha_tamanho (100 a 250 %): a ilha inteira maior (forma, textos, ícones e cliques), para ser notada de longe.
+// Tudo o que desenha e mede passa por Sc(), então basta multiplicar aqui (e no Place, que usa o DPI direto)
+float g_escala = 1;
+float Sc() { return ui::Scale(g_wnd) * g_escala; }
 D2D1_COLOR_F WHITE{ 1, 1, 1, 1 }, GRAY{ 1, 1, 1, 0.55f }, GRAY2{ 1, 1, 1, 0.35f };
 const D2D1_COLOR_F ORANGE{ 1.f, 0.62f, 0.04f, 1 }, GREEN{ 0.2f, 0.84f, 0.29f, 1 }, RED{ 1.f, 0.27f, 0.23f, 1 };
 
@@ -951,7 +960,16 @@ void CopyText(const std::wstring& s) {
 
 // ================= o que a ilha mostra
 bool ShowsMedia() { return g_m.has && (g_m.playing || g_pauseHold); }
-bool Notch() { return g_style == S_NOTCH; }
+// ilha_posicao=baixo_direita: no canto de baixo à direita (acima da barra de menus quando ela fica embaixo). Lá não
+// há borda para o entalhe: o estilo notch vira a pílula, ancorada no canto, que cresce para cima e para a esquerda
+bool g_canto = false;
+bool Notch() { return g_style == S_NOTCH && !g_canto; }
+bool AutoOcultar() { return g_auto && (g_style == S_NOTCH || g_canto); }
+const float CANTO_M = 14;  // folga da pílula até a borda da janela (sombra)
+D2D1_RECT_F Ancora(float w, float h, float top) {
+    if (g_canto) return D2D1::RectF(WMAX - CANTO_M - w, HMAX - CANTO_M - h, WMAX - CANTO_M, HMAX - CANTO_M);
+    return D2D1::RectF((WMAX - w) / 2, top, (WMAX + w) / 2, top + h);
+}
 float HeadH() { return Notch() ? g_barPt : 28.f; }   // cabeçalho das abas (no notch, a própria altura da barra)
 float TopOff() { return Notch() ? 0.f : std::max(0.f, (g_barPt - PILL_H) / 2); }
 
@@ -961,6 +979,8 @@ Mode Want() {
     if (g_peekOn) return M_PEEK;
     if (g_hudOn) return M_HUD;
     if (g_openOn) return M_OPEN;
+    // auto-ocultar (notch): fora um aviso, o Caps Lock/volume (HUD) ou a câmera/microfone, só aparece com o ponteiro perto
+    if (AutoOcultar() && !g_near && !g_hoverIn && !g_dragIn && !g_priv) return M_HIDDEN;
     if (ShowsMedia()) return M_MEDIA;
     if (g_tRun) return M_TIMER;
     if (g_style == S_AVISO && !g_priv) return M_HIDDEN;
@@ -981,30 +1001,30 @@ float LetraH() { return (g_letraOn && g_m.has && letra::Tem()) ? 24.f : 0.f; }
 Size SizeOf(Mode m) {
     float priv = g_priv ? 16.f : 0.f;  // ponto verde/laranja na ponta direita
     if (Notch()) {
-        const float H = g_barPt;
+        const float H = NotchH();
         if (liquid::Leopard()) {  // o HUD do 10.5 pendurado reto da barra (sem as orelhas do entalhe moderno), cantos de painel 6/10
             switch (m) {
-            case M_IDLE:  return { NOTCH_W + priv, H, 0, 6 };
-            case M_MEDIA: case M_TIMER: return { NOTCH_W + 2 * WING_ACT + priv, H, 0, 6 };
-            case M_HUD:   return { NOTCH_W + 2 * WING_HUD, H, 0, 6 };
+            case M_IDLE:  return { NotchW() + priv, H, 0, 6 };
+            case M_MEDIA: case M_TIMER: return { NotchW() + 2 * WING_ACT + priv, H, 0, 6 };
+            case M_HUD:   return { NotchW() + 2 * WING_HUD, H, 0, 6 };
             case M_PEEK:  return { 320, H + 50, 0, 10 };
             case M_OPEN:  return { OPEN_W, H + BODY_H + LetraH(), 0, 10 };
-            default:      return { NOTCH_W * 0.7f, H * 0.5f, 0, 4 };
+            default:      return { NotchW() * 0.7f, H * 0.5f, 0, 4 };
             }
         }
         switch (m) {
-        case M_IDLE:  return { NOTCH_W + priv, H, 6, 9 };
-        case M_MEDIA: case M_TIMER: return { NOTCH_W + 2 * WING_ACT + priv, H, 6, 9 };
-        case M_HUD:   return { NOTCH_W + 2 * WING_HUD, H, 6, 9 };
+        case M_IDLE:  return { NotchW() + priv, H, 6, 9 };
+        case M_MEDIA: case M_TIMER: return { NotchW() + 2 * WING_ACT + priv, H, 6, 9 };
+        case M_HUD:   return { NotchW() + 2 * WING_HUD, H, 6, 9 };
         case M_PEEK:  return { 320 + 2 * 12, H + 50, 12, 20 };
         case M_OPEN:  return { OPEN_W + 2 * 19, H + BODY_H + LetraH(), 19, 24 };  // largura com as orelhas (Atoll: 19 em cima, 24 embaixo)
-        default:      return { NOTCH_W * 0.7f, H * 0.5f, 4, 6 };
+        default:      return { NotchW() * 0.7f, H * 0.5f, 4, 6 };
         }
     }
     switch (m) {
-    case M_IDLE:  return { 112 + priv, PILL_H, 11, 11 };
-    case M_MEDIA: case M_TIMER: return { 150 + priv, PILL_H, 11, 11 };
-    case M_HUD:   return { 176, PILL_H, 11, 11 };
+    case M_IDLE:  return { (g_canto && g_grande ? 160.f : 112.f) + priv, PILL_H, 11, 11 };  // no canto, "Notch maior" alarga a pílula
+    case M_MEDIA: case M_TIMER: return { (g_canto && g_grande ? 200.f : 150.f) + priv, PILL_H, 11, 11 };
+    case M_HUD:   return { g_canto && g_grande ? 220.f : 176.f, PILL_H, 11, 11 };
     case M_PEEK:  return { 320, 54, 20, 20 };
     case M_OPEN: {  // cantos do cartão por tema: Golden Gate maiores (macOS 27), Leopard o HUD do 10.5
         float r = liquid::Golden() ? 30.f : liquid::Leopard() ? 12.f : 24.f;
@@ -1035,13 +1055,19 @@ void Place() {
     UINT dpi = 96;
     if (HWND mb = menubar::Hwnd()) dpi = GetDpiForWindow(mb);
     float sc = dpi / 96.f;
-    g_barPt = std::max(18.f, menubar::HeightOn(mon) / sc);
+    g_barPt = std::max(18.f, menubar::HeightOn(mon) / sc);  // a altura da barra sem o tamanho da ilha
+    sc *= g_escala;
     int w = (int)std::lround(WMAX * sc), h = (int)std::lround(HMAX * sc);
-    int x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - w) / 2;
-    SetWindowPos(g_wnd, HWND_TOPMOST, x, mi.rcMonitor.top, w, h, SWP_NOACTIVATE | (g_shown ? 0 : SWP_NOREDRAW));
+    int x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - w) / 2, y = mi.rcMonitor.top;
+    if (g_canto) {  // canto de baixo à direita da área de trabalho (acima da barra de menus se ela estiver embaixo)
+        RECT a = mi.rcWork;
+        if (int rb = menubar::ReservedBottom(mon)) a.bottom = std::min(a.bottom, mi.rcMonitor.bottom - rb);
+        x = a.right - w; y = a.bottom - h;
+    }
+    SetWindowPos(g_wnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | (g_shown ? 0 : SWP_NOREDRAW));
     if (g_back) {
         UINT fl = SWP_NOACTIVATE | (g_shown && UseGlass() && IsWindowVisible(g_back) ? 0 : SWP_NOREDRAW);
-        SetWindowPos(g_back, g_wnd, x, mi.rcMonitor.top, w, h, fl);
+        SetWindowPos(g_back, g_wnd, x, y, w, h, fl);
         if (!g_shown || !UseGlass()) ShowWindow(g_back, SW_HIDE);
     }
 }
@@ -1198,8 +1224,7 @@ void DrawPrivDot(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F b
 // caixa do conteúdo: tamanho final do modo, centrada no topo da janela (com o deslocamento da pílula)
 D2D1_RECT_F BoxOf(Mode m) {
     Size s = SizeOf(m);
-    float top = TopOff();
-    return D2D1::RectF((WMAX - s.w) / 2, top, (WMAX + s.w) / 2, top + s.h);
+    return Ancora(s.w, s.h, TopOff());
 }
 
 void DrawProgress(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F tr, float f, D2D1_COLOR_F c) {
@@ -1589,7 +1614,7 @@ void DrawContent(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, Mode m, doubl
     D2D1_RECT_F b = BoxOf(m);
     float inset = Notch() ? SizeOf(m).rt : 0;  // no notch, as orelhas ficam fora do corpo
     b.left += inset; b.right -= inset;
-    float closedH = Notch() ? g_barPt : PILL_H, cy = b.top + closedH / 2;
+    float closedH = Notch() ? NotchH() : PILL_H, cy = b.top + closedH / 2;
     float wingL = b.left + (Notch() ? 6 : 4), wingR = b.right - (Notch() ? 8 : 7) - (g_priv ? 18 : 0);
     D2D1_RECT_F closedBox = D2D1::RectF(b.left, b.top, b.right - (Notch() ? 2 : 0), b.top + closedH);
     switch (m) {
@@ -1766,8 +1791,8 @@ ID2D1PathGeometry* NotchOutline(ID2D1Factory* f, D2D1_RECT_F p, float rt, float 
 }
 
 D2D1_RECT_F ShapeRect() {
-    float w = std::max(1.f, g_w.x), h = std::max(1.f, g_h.x), top = TopOff();
-    return D2D1::RectF((WMAX - w) / 2, top, (WMAX + w) / 2, top + h);
+    float w = std::max(1.f, g_w.x), h = std::max(1.f, g_h.x);
+    return Ancora(w, h, TopOff());
 }
 
 void SetRegion() {
@@ -2193,6 +2218,25 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case TM_HOVER: KillTimer(h, TM_HOVER); if (g_hoverIn && g_mode != M_OPEN && g_mode != M_PEEK) { if (g_mode == M_TIMER) g_tab = TAB_TIMER; g_openOn = true; Update(); } break;
         case TM_LEAVE: KillTimer(h, TM_LEAVE); if (!g_hoverIn && !g_dragIn) { Log(L"ilha: ponteiro saiu, fecha"); Close(); if (g_peekOn) SetTimer(h, TM_PEEK, 1500, nullptr); if (g_temp) SetTimer(h, TM_TEMPOFF, 700, nullptr); } break;
         case TM_TEMPOFF: KillTimer(h, TM_TEMPOFF); if (g_temp && !g_openOn && !g_dragIn && !g_hoverIn) { g_temp = false; Update(); } break;
+        case TM_NEAR: {  // a zona do notch (monitor principal, no topo, um pouco maior que ele)
+            if (!AutoOcultar()) { KillTimer(h, TM_NEAR); g_near = false; break; }
+            POINT p; if (!GetCursorPos(&p)) break;
+            bool perto;
+            if (g_canto) {  // a zona: o retângulo da janela da ilha (o canto de baixo à direita)
+                RECT wr; GetWindowRect(h, &wr);
+                perto = PtInRect(&wr, p) != FALSE;
+            } else {
+                MONITORINFO mi{ sizeof(mi) };
+                GetMonitorInfoW(MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi);
+                UINT dpi = 96; if (HWND mb = menubar::Hwnd()) dpi = GetDpiForWindow(mb);
+                float sc = dpi / 96.f * g_escala;
+                int cx = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+                int half = (int)std::lround((NotchW() / 2 + 60) * sc), alto = (int)std::lround((NotchH() + 18) * sc);
+                perto = p.x >= cx - half && p.x <= cx + half && p.y >= mi.rcMonitor.top && p.y < mi.rcMonitor.top + alto;
+            }
+            if (perto != g_near) { g_near = perto; Update(); }
+            break;
+        }
         case TM_ARRASTO: {  // botão apertado: andou um pouco (arrasto) e ainda está apertado? A faixa espera o arquivo no topo
             bool ainda = GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0;
             POINT p; GetCursorPos(&p);
@@ -2420,6 +2464,23 @@ void ilha::Reload() {
     g_volOn = shell::Setting(L"ilha_volume", L"1") != L"0";
     g_copyOn = shell::Setting(L"ilha_copiado", L"1") != L"0";
     g_hoverOpen = shell::Setting(L"ilha_passar", L"1") != L"0";
+    g_auto = shell::Setting(L"ilha_auto_ocultar", L"0") == L"1";
+    g_grande = shell::Setting(L"ilha_grande", L"0") == L"1";
+    bool canto = shell::Setting(L"ilha_posicao", L"topo") == L"baixo_direita";
+    float escala = std::clamp((float)_wtof(shell::Setting(L"ilha_tamanho", L"100").c_str()), 100.f, 250.f) / 100.f;
+    if (std::fabs(escala - g_escala) > 0.001f) {  // outro tamanho: some e volta já no novo (janela e superfície refeitas)
+        g_escala = escala;
+        if (g_shown) { ShowWindow(g_wnd, SW_HIDE); if (g_back) ShowWindow(g_back, SW_HIDE); g_shown = false; g_rgn = {}; g_mode = M_HIDDEN; }
+        ClearSurface();
+    }
+    if (canto != g_canto && g_shown) {  // mudou de lugar: some e volta no outro
+        ShowWindow(g_wnd, SW_HIDE);
+        if (g_back) ShowWindow(g_back, SW_HIDE);
+        g_shown = false; g_rgn = {}; g_mode = M_HIDDEN;
+    }
+    g_canto = canto;
+    if (g_auto && (st == L"notch" || g_canto)) SetTimer(g_wnd, TM_NEAR, 100, nullptr);  // 10 vezes/s: só lê a posição do ponteiro
+    else { KillTimer(g_wnd, TM_NEAR); g_near = false; }
     g_letraOn = shell::Setting(L"ilha_letra", L"0") == L"1";  // desligada até a pessoa pedir (a busca usa a internet)
     bool wasGlass = UseGlass();
     g_glassOn = shell::Setting(L"ilha_vidro", L"0") == L"1";

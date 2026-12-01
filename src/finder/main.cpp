@@ -3470,6 +3470,16 @@ static void DrawIconGrid(ID2D1DeviceContext* dc, const Palette& pal, ID2D1SolidC
     for (int i = firstRow * cols; i < (int)g_items.size() && i < (lastRow + 1) * cols; i++) {
         const Entry& e = g_items[i];
         auto ir = ToView(IconDoc(i));
+        // Este Computador: cada disco num cartão próprio (fundo e contorno suaves), para separar bem um do outro
+        D2D1_RECT_F card{};
+        if (g_tagView == VIEW_COMPUTER) {
+            auto cell = ToView(CellDoc(i));
+            card = { cell.left + 5, cell.top + 1, cell.right - 5, cell.bottom - 3 };
+            br->SetColor(D2D1::ColorF(pal.text.r, pal.text.g, pal.text.b, 0.05f));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(card, 10, 10), br);
+            br->SetColor(D2D1::ColorF(pal.text.r, pal.text.g, pal.text.b, 0.14f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(card, 10, 10), br, 1.f);
+        }
         if (e.sel || i == g_dropHi) {
             br->SetColor(i == g_dropHi ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.25f) : pal.selIcon);
             dc->FillRoundedRectangle(D2D1::RoundedRect(Inflate(ir, 5), 7, 7), br);
@@ -3499,6 +3509,18 @@ static void DrawIconGrid(ID2D1DeviceContext* dc, const Palette& pal, ID2D1SolidC
                 br->SetColor(pal.accent);
                 float y = lr.top + m.top + m.height + 1;
                 dc->DrawTextW(info.c_str(), (UINT32)info.size(), g_tfLabel, D2D1::RectF(lr.left, y, lr.right, y + m.height * 2 + 2), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                // barra de uso do disco (como no "Este Computador" do Windows): vermelha acima de 90% cheio
+                ULARGE_INTEGER fr{}, total{};
+                if (GetDiskFreeSpaceExW(e.path.c_str(), &fr, &total, nullptr) && total.QuadPart) {
+                    float used = 1.f - (float)((double)fr.QuadPart / (double)total.QuadPart);
+                    float by = std::min(y + m.height + 4, card.bottom - 9), bl = card.left + 14, bw = card.right - 14 - bl;
+                    if (bw > 10) {
+                        br->SetColor(D2D1::ColorF(pal.text.r, pal.text.g, pal.text.b, 0.15f));
+                        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bl, by, bl + bw, by + 4), 2, 2), br);
+                        br->SetColor(used > 0.9f ? D2D1::ColorF(0.93f, 0.27f, 0.23f) : pal.accent);
+                        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bl, by, bl + std::max(4.f, bw * used), by + 4), 2, 2), br);
+                    }
+                }
             }
         }
         if (float dots = TagDotsWidth(e.tags)) {  // etiquetas antes da primeira linha do nome
