@@ -1849,29 +1849,33 @@ void ChecarAvisos() {
 }
 
 void BannerShowNote(const Note& n) {
-    // jogo ou vídeo em tela cheia no monitor do banner: sem banner (ela fica na Central), senão o jogo sai da tela cheia
-    // Só um jogo em tela cheia exclusiva (Direct3D) ou uma apresentação calam o banner: uma janela por cima tiraria o
-    // jogo da tela cheia. Vídeo ou app em tela cheia "sem borda" recebem o banner por cima, como no Mac.
-    {
+    // ilha_notificacoes_banner=1 ("Também mostrar o banner no canto"): o banner aparece mesmo quando a ilha mostra a
+    // notificação, e só um jogo em tela cheia exclusiva (Direct3D) ou uma apresentação o calam (vídeo ou app em tela
+    // cheia sem borda recebem o banner por cima, como no Mac)
+    const bool sempre = shell::Setting(L"ilha_notificacoes_banner", L"0") == L"1";
+    bool calar;
+    if (sempre) {
         QUERY_USER_NOTIFICATION_STATE q{};
-        if (SUCCEEDED(SHQueryUserNotificationState(&q)) && (q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE)) {
-            Log(L"notificação: banner calado (jogo em tela cheia)");
-            return;
-        }
+        calar = SUCCEEDED(SHQueryUserNotificationState(&q)) && (q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE);
+    } else {
+        // jogo ou vídeo em tela cheia no monitor do banner: sem banner (ela fica na Central), senão o jogo sai da tela cheia
+        calar = shell::NaoIncomodar(MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
     }
-    // Ilha Dinâmica ligada: a notificação aparece nela, no lugar do banner do canto
+    if (calar) { Log(L"notificação: banner calado (app em tela cheia)"); return; }
+    // Ilha Dinâmica ligada: a notificação aparece nela, no lugar do banner do canto (ou junto com ele, se "sempre")
     if (!g_open && !g_closing) {
         Group gr{ n.aumid, n.app, {} };
         Note nn = n;
         if (ilha::Notificacao(n.app, n.title, n.body,
                               [gr](ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F r) { DrawIcon(dc, br, gr, r); },
-                              [nn] { OpenApp(nn); })) Log(L"notificação na ilha: %ls", n.app.c_str());  // e também o banner do canto
+                              [nn] { OpenApp(nn); })) {
+            Log(L"notificação na ilha: %ls", n.app.c_str());
+            if (!sempre) return;
+        }
     }
     // avisos dos nossos apps (ChecarAvisos: aumid na pasta do WacOS) aparecem mesmo sem os banners do Mac
     bool nosso = !n.aumid.empty() && n.aumid.rfind(shell::dir + L"\\", 0) == 0;
-    // a ilha ligada recusou (escondida por tela cheia): o banner aparece mesmo com os banners do Mac desligados
-    // a ilha ligada não tira o banner do canto: a notificação aparece nos dois (pedido do usuário: sempre no canto)
-    if (g_open || g_closing || (!BannersOn() && !nosso && !ilha::On()) || !g_bwnd) return;
+    if (g_open || g_closing || (!BannersOn() && !nosso && !sempre) || !g_bwnd) return;
     bool first = g_bans.empty();
     Ban b;
     b.n = n; b.at = anim::Now(); b.until = GetTickCount64() + BannerMs(); b.y = TOP;

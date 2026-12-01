@@ -1850,6 +1850,8 @@ Page IlhaDinamica() {
         }
         ilha.push_back(Toggle(L"Abrir ao passar o ponteiro", on(L"ilha_passar", L"1"), set(L"ilha_passar")));
         ilha.push_back(Toggle(L"Mostrar notificações na ilha", on(L"ilha_notificacoes", L"1"), set(L"ilha_notificacoes")));
+        ilha.push_back(Toggle(L"Também mostrar o banner no canto", on(L"ilha_notificacoes_banner", L"0"), set(L"ilha_notificacoes_banner"),
+                              L"A notificação aparece na ilha e no banner do canto, também por cima de vídeos em tela cheia."));
         ilha.push_back(Toggle(L"Mostrar o volume na ilha", on(L"ilha_volume", L"1"), set(L"ilha_volume")));
         ilha.push_back(Toggle(L"Avisar “Copiado” ao copiar", on(L"ilha_copiado", L"1"), set(L"ilha_copiado"),
                               L"Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos."));

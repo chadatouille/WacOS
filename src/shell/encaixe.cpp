@@ -43,7 +43,7 @@ bool WindowsSnapOn() {  // o interruptor do Windows ("Ajustar janelas")
 bool UseWindowsSnap() { return shell::Setting(L"encaixe_windows", L"0") == L"1"; }
 bool Enabled() { return WindowsSnapOn() && !UseWindowsSnap(); }
 
-// o encaixe do Windows desligado só nesta sessão (sem gravar): com ele ligado, o Windows também agia na borda
+// O encaixe do Windows sai só nesta sessão (sem gravar): com ele ligado, o Windows também agia na borda.
 // Desligar o "Ajustar janelas" inteiro (SPI_SETWINARRANGING) também tirava o "arrastar uma janela maximizada pela barra
 // de título para restaurá-la": a janela maximizada não saía do lugar. Agora o mestre fica ligado e só as partes que
 // brigam com o nosso encaixe saem: encaixar ao arrastar até a borda (DOCKMOVING) e maximizar na vertical ao
@@ -307,11 +307,10 @@ void encaixe::Start() {
                                  WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, shell::inst, nullptr);
         if (g_prev) apps::ours.push_back(g_prev);
     }
-    // Com o nosso encaixe, e também com o "Ajustar janelas" desligado nos Ajustes do Windows (sem encaixe nenhum):
-    // o Windows não encaixa, mas uma janela maximizada continua saindo do lugar ao ser arrastada pela barra de título
-    // (com o mestre desligado ela ficava presa). Só o modo "Usar o encaixe do Windows" deixa o Windows como está.
-    // "Usar o encaixe do Windows" com o "Ajustar janelas" desligado nos Ajustes do Windows: ninguém encaixa, e o
-    // arrastar para restaurar também precisa do mestre ligado (sem ele, só os apps com a nossa barra saíam do maximizado)
+    // Com o nosso encaixe, e também sem encaixe nenhum ("Ajustar janelas" desligado nos Ajustes do Windows, com ou sem
+    // "Usar o encaixe do Windows"): o Windows não encaixa, mas uma janela maximizada continua saindo do lugar ao ser
+    // arrastada pela barra de título (com o mestre desligado, só os apps com a nossa barra saíam do maximizado).
+    // Só "Usar o encaixe do Windows" com o "Ajustar janelas" ligado deixa o Windows como está.
     if (!UseWindowsSnap() || !WindowsSnapOn()) SilenceWindows();
     else if (UseWindowsSnap() && WindowsSnapOn()) {  // devolve o do Windows (pode ter ficado desligado de uma sessão fechada à força)
         BOOL cur = TRUE; SystemParametersInfoW(SPI_GETWINARRANGING, 0, &cur, 0);
@@ -326,7 +325,7 @@ void encaixe::Stop() {
     if (g_ev) { UnhookWinEvent(g_ev); g_ev = nullptr; }
     if (g_timer) { KillTimer(nullptr, g_timer); g_timer = 0; }
     Hide();
-    // o encaixe do Windows volta como estava (sem gravar: o registro nunca mudou)
+    // o encaixe do Windows volta ao que está gravado (o registro nunca mudou)
     if (g_turnedOff) { RestoreWindows(); g_turnedOff = false; }
 }
 

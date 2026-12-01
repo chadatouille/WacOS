@@ -1858,3 +1858,5 @@
 { L"Bogotá", L"Bogota" },
 { L"São Paulo", L"São Paulo" },
 { L"Dock nos Monitores", L"Dock sur les écrans" },
+{ L"Também mostrar o banner no canto", L"Afficher aussi la bannière dans le coin" },
+{ L"A notificação aparece na ilha e no banner do canto, também por cima de vídeos em tela cheia.", L"La notification apparaît dans l’île et dans la bannière du coin, même par-dessus les vidéos en plein écran." },

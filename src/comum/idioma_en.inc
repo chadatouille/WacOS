@@ -1870,3 +1870,5 @@
 { L"Nova Délhi", L"New Delhi" },
 { L"Xangai", L"Shanghai" },
 { L"Dock nos Monitores", L"Dock on Displays" },
+{ L"Também mostrar o banner no canto", L"Also show the banner in the corner" },
+{ L"A notificação aparece na ilha e no banner do canto, também por cima de vídeos em tela cheia.", L"The notification appears in the island and in the corner banner, also over full-screen videos." },
