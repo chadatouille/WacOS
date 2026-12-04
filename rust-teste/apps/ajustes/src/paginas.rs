@@ -1005,6 +1005,8 @@ pub fn geral() -> Page {
             // numa thread: o Finder grava no Registro e o Ajustes esperava até 15 s parado
             std::thread::spawn(move || run_hidden(&format!("\"{}\\WacOSFinder.exe\" --quieto --padrao {}", bin_dir(), if on { "on" } else { "off" }), 15000));
         }, "Downloads do navegador, \"Mostrar na pasta\" e o Win+E também"),
+        // Win+E em "Este Computador" (os discos), como o "Ce PC" do Explorador
+        toggle("Win+E abre Este Computador", || setting("finder_win_e", "") == "computador", |on| set_setting("finder_win_e", if on { "computador" } else { "" }), ""),
         // Só o Dock e a barra de menus (modo=dock): o resto fica com o Windows. Reinicia o Shell.
         popup("Modo do WacOS", &["Completo", "Só o Dock e a barra de menus"], || (setting("modo", "completo") == "dock") as i32, |i| {
             let dock = i == 1;

@@ -495,3 +495,5 @@
 { L"Notch maior", L"Larger notch" },
 { L"Esconder o notch até o ponteiro chegar perto", L"Hide the notch until the pointer gets close" },
 { L"Ele aparece com o ponteiro perto dele, com uma notificação, o volume ou o Caps Lock.", L"It appears when the pointer gets close, with a notification, the volume or Caps Lock." },
+{ L"Win+E abre Este Computador", L"Win+E opens This PC" },
+{ L"Dock nos Monitores", L"Dock on Displays" },

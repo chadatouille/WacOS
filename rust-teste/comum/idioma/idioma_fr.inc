@@ -300,3 +300,5 @@
 { L"Notch maior", L"Notch plus grand" },
 { L"Esconder o notch até o ponteiro chegar perto", L"Masquer le notch jusqu’à ce que le pointeur s’en approche" },
 { L"Ele aparece com o ponteiro perto dele, com uma notificação, o volume ou o Caps Lock.", L"Il apparaît quand le pointeur s’en approche, avec une notification, le volume ou le Verr. Maj." },
+{ L"Win+E abre Este Computador", L"Win+E ouvre Ce PC" },
+{ L"Dock nos Monitores", L"Dock sur les écrans" },

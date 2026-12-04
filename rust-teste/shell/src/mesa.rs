@@ -3634,14 +3634,16 @@ pub fn win_key(vk: u16) {
         'E' => {
             let finder = format!("{}\\{}", shell::dir(), nomes::EXE_FINDER);
             let usa = shell::setting("finder_padrao", "1") == "1" && std::path::Path::new(&finder).exists();
+            // finder_win_e=computador: abre "Este Computador" (os discos), como o "Ce PC" do Windows; senão a pasta de sempre
+            let onde = if shell::setting("finder_win_e", "") == "computador" { "shell:MyComputerFolder" } else { "" };
             if !usa && !standalone() {
-                shell::abrir(Some("open"), "explorer.exe", "", "", SW_SHOWNORMAL);
+                shell::abrir(Some("open"), "explorer.exe", onde, "", SW_SHOWNORMAL);
                 return;
             }
             unsafe {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
-            shell::abrir(Some("open"), &finder, "", "", SW_SHOWNORMAL);
+            shell::abrir(Some("open"), &finder, onde, "", SW_SHOWNORMAL);
         }
         'R' => unsafe {
             // Executar (shell32 #61), no próprio Shell

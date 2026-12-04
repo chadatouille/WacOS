@@ -2706,6 +2706,82 @@ fn context_menu(i: usize) {
         }
     }
 }
+/// o nome do monitor para o Windows (\\.\DISPLAY2)
+fn nome_monitor(hm: isize) -> String {
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    unsafe {
+        if GetMonitorInfoW(HMONITOR(hm as *mut c_void), &mut mi as *mut _ as *mut MONITORINFO).as_bool() {
+            let n = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
+            return String::from_utf16_lossy(&mi.szDevice[..n]);
+        }
+    }
+    String::new()
+}
+/// dock_ocultar_em: monitores (nome do Windows, separados por ";") em que o Dock fica oculto e aparece com o ponteiro
+/// na borda, quando ele está em todos os monitores; trocado pelo menu do fundo do Dock > "Dock nos Monitores"
+fn dock_oculto_em(hm: isize) -> bool {
+    let nome = nome_monitor(hm).to_uppercase();
+    !nome.is_empty() && shell::setting("dock_ocultar_em", "").split(';').any(|x| x.trim().to_uppercase() == nome)
+}
+/// os monitores secundários, com o nome do aparelho e a resolução (para o menu)
+fn secundarios() -> Vec<(isize, String)> {
+    let mut mons: Vec<isize> = Vec::new();
+    unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(hm, &mut mi).as_bool() && mi.dwFlags & MONITORINFOF_PRIMARY == 0 {
+            (*(l.0 as *mut Vec<isize>)).push(hm.0 as isize);
+        }
+        TRUE
+    }
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut mons as *mut _ as isize));
+    }
+    mons.into_iter()
+        .map(|m| {
+            let dev = nome_monitor(m);
+            let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            let wdev: Vec<u16> = dev.encode_utf16().chain(std::iter::once(0)).collect();
+            let nome = if unsafe { EnumDisplayDevicesW(PCWSTR(wdev.as_ptr()), 0, &mut dd, 0) }.as_bool() {
+                let n = dd.DeviceString.iter().position(|&c| c == 0).unwrap_or(0);
+                String::from_utf16_lossy(&dd.DeviceString[..n])
+            } else {
+                dev.clone()
+            };
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            unsafe {
+                let _ = GetMonitorInfoW(HMONITOR(m as *mut c_void), &mut mi);
+            }
+            let r = mi.rcMonitor;
+            (m, format!("{} — {} × {}", if nome.is_empty() { dev } else { nome }, r.right - r.left, r.bottom - r.top))
+        })
+        .collect()
+}
+/// liga (mostrar) ou põe em auto-ocultar o Dock do monitor hm
+fn troca_dock_monitor(hm: isize, secs: &[(isize, String)]) {
+    let todos = shell::setting("dock_monitor", "") == "todos";
+    let nome = nome_monitor(hm);
+    let mut lista: Vec<String> = shell::setting("dock_ocultar_em", "").split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(&nome)).collect();
+    let mostrar = !(todos && !dock_oculto_em(hm));
+    if mostrar {
+        if !todos {
+            // estava só no principal: passa a todos, e os outros secundários ficam ocultos
+            shell::set_setting("dock_monitor", "todos");
+            for (o, _) in secs {
+                if *o != hm {
+                    lista.push(nome_monitor(*o));
+                }
+            }
+        }
+    } else {
+        lista.push(nome.clone());
+    }
+    shell::set_setting("dock_ocultar_em", &lista.join(";"));
+    log!("Dock: {} em {nome}", if mostrar { "mostrado" } else { "oculto" });
+    sync_displays();
+    reload_settings();
+    crate::apply_work_area();
+}
 fn background_menu() {
     let mut c = POINT::default();
     unsafe {
@@ -2728,11 +2804,24 @@ fn background_menu() {
         mi(&tr("Aparência Clara"), 5).checked(tema == "claro"),
         mi(&tr("Aparência Escura"), 6).checked(tema == "escuro"),
         MItem::sep(),
-        mi(&tr("Ajustes do Dock…"), 3),
     ];
+    // "Dock nos Monitores": um item por monitor secundário, marcado se ele tem o Dock sempre à mostra
+    let secs = secundarios();
+    let mut items = items.to_vec();
+    if !secs.is_empty() {
+        let todos = shell::setting("dock_monitor", "") == "todos";
+        let sub: Vec<MItem> = secs.iter().enumerate().take(8).map(|(k, (m, nome))| mi(nome, 100 + k as i32).checked(todos && !dock_oculto_em(*m))).collect();
+        items.push(mi(&tr("Dock nos Monitores"), 0).sub(sub));
+        items.push(MItem::sep());
+    }
+    items.push(mi(&tr("Ajustes do Dock…"), 3));
     let id = ctxmenu::show_items(st.owner, c, &items);
     unsafe {
         let _ = ShowWindow(st.owner, SW_HIDE);
+    }
+    if id >= 100 && ((id - 100) as usize) < secs.len() {
+        troca_dock_monitor(secs[(id - 100) as usize].0, &secs);
+        return;
     }
     if (4..=6).contains(&id) {
         shell::set_setting("tema", ["auto", "claro", "escuro"][(id - 4) as usize]);
@@ -3433,6 +3522,11 @@ fn read_settings() {
     st.autohide = oc == "1" || oc == "inteligente";
     st.desligado = oc == "desligado";
     st.smart = oc == "inteligente";
+    if st.mon != 0 && dock_oculto_em(st.mon) {
+        // dock_ocultar_em: neste monitor o Dock fica oculto e aparece com o ponteiro na borda (os outros não mudam)
+        st.autohide = true;
+        st.smart = false;
+    }
     st.barra_oculto = shell::setting("dock_barra_oculto", "1") == "1";
     st.tile = st.tile.clamp(16.0, 128.0);
     st.tile_want = st.tile;
