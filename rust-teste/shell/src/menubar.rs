@@ -3067,7 +3067,7 @@ pub fn embaixo() -> bool {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
-        if let Some(v) = crate::dock::vidro() {
+        if let Some(v) = crate::dock::vidro_principal() {
             if !PtInRect(&v, p).as_bool() && GetMonitorInfoW(prim, &mut mi).as_bool() {
                 let sc = GetDpiForWindow(crate::dock::hwnd()) as f32 / 96.0;
                 let (esq, dir) = ((v.left - mi.rcMonitor.left) as f32 / sc, (mi.rcMonitor.right - v.right) as f32 / sc);
@@ -3083,7 +3083,7 @@ pub fn reserved_bottom(mon: HMONITOR) -> i32 {
     if !embaixo() || mon != unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } {
         return 0;
     }
-    crate::dock::reserved_height().max(height_on(mon)) // com o Dock oculto sobra a altura da barra
+    crate::dock::reserved_height_principal().max(height_on(mon)) // com o Dock oculto sobra a altura da barra
 }
 /// px da barra no topo do monitor principal (0 com ela embaixo): de onde descem os painéis
 pub fn top_inset() -> i32 {

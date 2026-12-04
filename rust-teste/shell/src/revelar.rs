@@ -512,8 +512,19 @@ fn reveal() {
                 }
                 m.src = RECT { left: vis.left - m.from.left, top: vis.top - m.from.top, right: vis.right - m.from.left, bottom: vis.bottom - m.from.top };
                 let (left, w_, cx) = (vis.left - m.from.left, vis.right - vis.left, (vis.left + vis.right) / 2);
-                // para a borda mais perto, deixando uma faixa (as maximizadas também, como no Mac)
-                let nx = if cx < mid { mi.rcWork.left - w_ + peek } else { mi.rcWork.right - peek };
+                // para a borda mais perto, deixando uma faixa (as maximizadas também, como no Mac). Com outro monitor
+                // encostado nessa borda, a janela ia parar metade nele (e mostrava a mesa do Windows por trás): vai para a
+                // borda livre; com as duas bordas encostadas em monitores, fica a mais perto (como antes)
+                let cy = ((vis.top + vis.bottom) / 2).clamp(mi.rcMonitor.top, mi.rcMonitor.bottom - 1);
+                let vizinho = |esquerda: bool| {
+                    let q = POINT { x: if esquerda { mi.rcMonitor.left - 1 } else { mi.rcMonitor.right }, y: cy };
+                    !MonitorFromPoint(q, MONITOR_DEFAULTTONULL).0.is_null()
+                };
+                let mut para_esquerda = cx < mid;
+                if vizinho(para_esquerda) && !vizinho(!para_esquerda) {
+                    para_esquerda = !para_esquerda;
+                }
+                let nx = if para_esquerda { mi.rcWork.left - w_ + peek } else { mi.rcWork.right - peek };
                 let dx = nx - left - m.from.left;
                 m.to = RECT { left: m.from.left + dx, top: m.from.top, right: m.from.right + dx, bottom: m.from.bottom };
                 st.moved.push(m);

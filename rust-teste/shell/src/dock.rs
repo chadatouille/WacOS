@@ -3471,6 +3471,17 @@ pub fn fundo() -> HWND {
     d().back
 }
 /// o vidro do Dock na tela (o que o último desenho guardou em "WacOSDockVidro"); None = fora da tela/oculto
+/// A barra de menus embaixo mede o Dock principal. Chamada durante o desenho do Dock de outro monitor (Dock em todos os
+/// monitores), a medida vinha do Dock de lá, fora do monitor principal, e a barra subia para o topo sem motivo.
+pub fn vidro_principal() -> Option<RECT> {
+    let _g = UseView::new(0);
+    vidro()
+}
+/// reserved_height do Dock principal
+pub fn reserved_height_principal() -> i32 {
+    let _g = UseView::new(0);
+    reserved_height()
+}
 pub fn vidro() -> Option<RECT> {
     let ic = d().icons;
     unsafe {
