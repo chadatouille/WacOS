@@ -88,6 +88,8 @@ struct Ann {
     col: Cor,
     pts: Vec<Ponto>,
     text: String,
+    /// espessura (×; 0 = 1)
+    w: f32,
 }
 struct Btn {
     glyph: u16,
@@ -597,13 +599,15 @@ fn draw_ann(rt: &ID2D1RenderTarget, an: &Ann, r: RectF, z: f32) {
         let Some(b) = brush(rt, c) else { return };
         let p = |q: Ponto| pt(r.left + q.x * z, r.top + q.y * z);
         let round = a().round.clone();
+        let mult = if an.w > 0.0 { an.w } else { 1.0 };
         let wd = (if an.tool == T_HILITE {
             16.0
         } else if an.tool == T_SIGN {
             2.2
         } else {
             3.0
-        }) * z;
+        }) * z
+            * mult;
         if matches!(an.tool, T_PEN | T_HILITE | T_SIGN) {
             if let Ok(g) = d2d().CreatePathGeometry() {
                 if let Ok(s) = g.Open() {
@@ -628,7 +632,7 @@ fn draw_ann(rt: &ID2D1RenderTarget, an: &Ann, r: RectF, z: f32) {
                 T_ARROW => {
                     rt.DrawLine(p0, p1, &b, wd, round.as_ref());
                     let ang = (p1.y - p0.y).atan2(p1.x - p0.x);
-                    let l = 14.0 * z;
+                    let l = 14.0 * z * mult.sqrt().max(1.0); // a ponta cresce com o traço
                     for s in [0.5f32, -0.5] {
                         rt.DrawLine(p1, pt(p1.x - l * (ang + s).cos(), p1.y - l * (ang + s).sin()), &b, wd, round.as_ref());
                     }
@@ -792,7 +796,7 @@ fn commit_text() {
         let _ = DestroyWindow(h);
     }
     if !t.is_empty() && a().text_page >= 0 {
-        let an = Ann { page: a().text_page, tool: T_TEXT, col: COLORS[a().color], pts: vec![a().text_at], text: t };
+        let an = Ann { page: a().text_page, tool: T_TEXT, col: color_now(), pts: vec![a().text_at], text: t, ..Default::default() };
         a().anns.push(an);
         a().dirty = true;
     }
@@ -910,6 +914,188 @@ fn export() {
         message_box(&tr("Não foi possível exportar."), &tr("Pré-Visualização"), MB_OK | MB_ICONERROR);
     }
 }
+
+// ---- cor própria (color == COR_PROPRIA): escolhida no seletor de cores do Windows (matiz) ou digitada em hexadecimal,
+// e a espessura dos traços (caneta, marca-texto, formas, seta): fina, normal, grossa, muito grossa
+const COR_PROPRIA: usize = 7;
+const ESPESSURAS: [f32; 4] = [0.5, 1.0, 2.0, 4.0];
+struct Pv {
+    custom: Cor,
+    esp: usize,
+    hex: HWND,
+    hex_old: isize,
+}
+static PV: Global<Pv> = Global::new(Pv { custom: Cor { r: 0.69, g: 0.32, b: 0.87, a: 1.0 }, esp: 1, hex: HWND(std::ptr::null_mut()), hex_old: 0 });
+fn pv() -> &'static mut Pv {
+    PV.get()
+}
+fn color_now() -> Cor {
+    if a().color == COR_PROPRIA {
+        pv().custom
+    } else {
+        COLORS[a().color.min(COLORS.len() - 1)]
+    }
+}
+fn set_hex_text() {
+    let h = pv().hex;
+    if h.0.is_null() {
+        return;
+    }
+    let c = pv().custom;
+    let s = format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
+    unsafe {
+        let _ = SetWindowTextW(h, pc(&wz(&s)));
+    }
+}
+/// "#A1B2C3", "A1B2C3" ou "#ABC" -> a cor
+fn parse_hex(s: &str) -> Option<Cor> {
+    let mut s: String = s.trim().trim_start_matches('#').to_string();
+    if s.len() == 3 {
+        s = s.chars().flat_map(|c| [c, c]).collect();
+    }
+    if s.len() != 6 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(&s, 16).ok()?;
+    Some(Cor { r: ((v >> 16) & 255) as f32 / 255.0, g: ((v >> 8) & 255) as f32 / 255.0, b: (v & 255) as f32 / 255.0, a: 1.0 })
+}
+extern "system" fn hex_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if m == WM_CHAR && (w_.0 == 13 || w_.0 == 27) {
+            let _ = SetFocus(a().hwnd); // sem o "bip" do Enter
+            return LRESULT(0);
+        }
+        let old: WNDPROC = std::mem::transmute(pv().hex_old);
+        let r = CallWindowProcW(old, h, m, w_, l);
+        if m == WM_CHAR || m == WM_PASTE || m == WM_CUT || m == WM_CLEAR {
+            // cor nova a cada tecla, quando já é um hexadecimal válido
+            let mut b = [0u16; 32];
+            let n = GetWindowTextW(h, &mut b);
+            if let Some(c) = parse_hex(&from_w(&b[..n as usize])) {
+                pv().custom = c;
+                a().color = COR_PROPRIA;
+                invalidate();
+            }
+        }
+        if m == WM_KILLFOCUS {
+            set_hex_text(); // texto inválido volta para a cor atual
+        }
+        r
+    }
+}
+fn pick_color(owner: HWND) {
+    use comum::windows::Win32::UI::Controls::Dialogs::*;
+    static mut CUSTOM: [COLORREF; 16] = [COLORREF(0); 16];
+    let c = pv().custom;
+    let mut cc = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: owner,
+        rgbResult: COLORREF((c.r * 255.0).round() as u32 | ((c.g * 255.0).round() as u32) << 8 | ((c.b * 255.0).round() as u32) << 16),
+        lpCustColors: unsafe { std::ptr::addr_of_mut!(CUSTOM) as *mut COLORREF },
+        Flags: CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR,
+        ..Default::default()
+    };
+    if unsafe { ChooseColorW(&mut cc) }.as_bool() {
+        let v = cc.rgbResult.0;
+        pv().custom = Cor { r: (v & 255) as f32 / 255.0, g: ((v >> 8) & 255) as f32 / 255.0, b: ((v >> 16) & 255) as f32 / 255.0, a: 1.0 };
+        set_hex_text();
+    }
+    a().color = COR_PROPRIA; // abrir o seletor já escolhe a cor própria (mesmo cancelando)
+}
+// ---- botão direito na imagem: "Copiar Imagem", "Mostrar na Pasta" e o menu do arquivo do Windows, como no Fotos
+fn copy_image(h: HWND) -> bool {
+    use comum::windows::Win32::System::DataExchange::*;
+    use comum::windows::Win32::System::Memory::*;
+    unsafe {
+        let p = wz(&a().path);
+        let Some((w_, h_, px)) = SHCreateStreamOnFileEx(pc(&p), (STGM_READ | STGM_SHARE_DENY_NONE).0, 0, FALSE, None).ok().and_then(|st| decode_stream(&a().wic, &st)) else { return false };
+        let bytes = w_ as usize * h_ as usize * 4;
+        let Ok(dib) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<BITMAPINFOHEADER>() + bytes) else { return false };
+        let bi = GlobalLock(dib) as *mut BITMAPINFOHEADER;
+        *bi = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w_ as i32, biHeight: -(h_ as i32), biPlanes: 1, biBitCount: 32, biCompression: 0, biSizeImage: bytes as u32, ..Default::default() };
+        std::ptr::copy_nonoverlapping(px.as_ptr(), (bi as *mut u8).add(std::mem::size_of::<BITMAPINFOHEADER>()), bytes.min(px.len()));
+        let _ = GlobalUnlock(dib);
+        // PNG: o arquivo também como "PNG" (mantém a transparência nos apps que aceitam)
+        let mut png = HGLOBAL::default();
+        if a().path.to_lowercase().ends_with(".png") {
+            if let Ok(data) = std::fs::read(&a().path) {
+                if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), GlobalLock(g) as *mut u8, data.len());
+                    let _ = GlobalUnlock(g);
+                    png = g;
+                }
+            }
+        }
+        if OpenClipboard(h).is_err() {
+            let _ = GlobalFree(dib);
+            if !png.is_invalid() {
+                let _ = GlobalFree(png);
+            }
+            return false;
+        }
+        let _ = EmptyClipboard();
+        if SetClipboardData(8 /* CF_DIB */, HANDLE(dib.0)).is_err() {
+            let _ = GlobalFree(dib);
+        }
+        if !png.is_invalid() && SetClipboardData(RegisterClipboardFormatW(w!("PNG")), HANDLE(png.0)).is_err() {
+            let _ = GlobalFree(png);
+        }
+        let _ = CloseClipboard();
+        true
+    }
+}
+fn show_in_folder() {
+    let p = wz(&a().path);
+    unsafe {
+        let pidl = ILCreateFromPathW(pc(&p));
+        if !pidl.is_null() {
+            let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
+            ILFree(Some(pidl));
+        }
+    }
+}
+fn file_menu(h: HWND, scr: POINT) {
+    if a().path.is_empty() {
+        return;
+    }
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        if !a().pdf {
+            let _ = AppendMenuW(m, MF_STRING, 1, pc(&wz(&tr("Copiar Imagem"))));
+        }
+        let _ = AppendMenuW(m, MF_STRING, 2, pc(&wz(&tr("Mostrar na Pasta"))));
+        let p = wz(&a().path);
+        let cm: Option<IContextMenu> = SHCreateItemFromParsingName::<_, _, IShellItem>(pc(&p), None).ok().and_then(|si| si.BindToHandler(None, &BHID_SFUIObject).ok());
+        let cm = cm.and_then(|cm| {
+            let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+            cm.QueryContextMenu(m, GetMenuItemCount(m) as u32, 100, 0x7FFF, CMF_NORMAL).is_ok().then_some(cm)
+        });
+        let id = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, scr.x, scr.y, h, None).0;
+        match id {
+            1 => {
+                copy_image(h);
+            }
+            2 => show_in_folder(),
+            i if i >= 100 => {
+                if let Some(cm) = &cm {
+                    let ci = CMINVOKECOMMANDINFOEX {
+                        cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                        fMask: 0x4000 | 0x2000_0000, // CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE
+                        hwnd: h,
+                        lpVerb: PCSTR((i - 100) as usize as *const u8),
+                        lpVerbW: PCWSTR((i - 100) as usize as *const u16),
+                        nShow: SW_SHOWNORMAL.0,
+                        ptInvoke: scr,
+                        ..Default::default()
+                    };
+                    let _ = cm.InvokeCommand(&ci as *const _ as *const CMINVOKECOMMANDINFO);
+                }
+            }
+            _ => {}
+        }
+        let _ = DestroyMenu(m);
+    }
+}
 fn set_markup(on: bool) {
     if on == a().markup {
         return;
@@ -921,6 +1107,26 @@ fn set_markup(on: bool) {
     if on {
         bake_rotation();
         load_sign();
+    }
+    // o campo "#RRGGBB" na barra da marcação (uma janela EDIT de verdade, posicionada no desenho da barra)
+    unsafe {
+        if on && pv().hex.0.is_null() {
+            let hi: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            if let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE((ES_UPPERCASE | ES_CENTER) as u32), 0, 0, 1, 1, a().hwnd, None, hi, None) {
+                static mut FONTE: HFONT = HFONT(std::ptr::null_mut());
+                if FONTE.is_invalid() {
+                    FONTE = CreateFontW(-((13.0 * sc()).round() as i32), 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET.0 as u32, 0, 0, CLEARTYPE_QUALITY.0 as u32, FIXED_PITCH.0 as u32, w!("Consolas"));
+                }
+                SendMessageW(e, WM_SETFONT, WPARAM(FONTE.0 as usize), LPARAM(1));
+                SendMessageW(e, 0x00C5 /* EM_SETLIMITTEXT */, WPARAM(7), LPARAM(0));
+                pv().hex_old = SetWindowLongPtrW(e, GWLP_WNDPROC, hex_proc as *const () as isize);
+                pv().hex = e;
+                set_hex_text();
+            }
+        } else if !on && !pv().hex.0.is_null() {
+            let _ = DestroyWindow(pv().hex);
+            pv().hex = HWND::default();
+        }
     }
     clamp_scroll();
     invalidate();
@@ -966,18 +1172,49 @@ unsafe fn paint_markup_bar(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, da
         x += 36.0;
     }
     x += 14.0;
-    for (i, c) in COLORS.iter().enumerate() {
+    for i in 0..=COR_PROPRIA {
         let ce = pt(x + 11.0, cy);
-        br.SetColor(c);
-        rt.FillEllipse(&ell(ce, 9.0, 9.0), br);
-        br.SetColor(&c2(dark, col(1.0, 1.0, 1.0, 0.3), col(0.0, 0.0, 0.0, 0.25)));
-        rt.DrawEllipse(&ell(ce, 9.0, 9.0), br, 1.0, None);
+        if i == COR_PROPRIA {
+            // a cor própria: anel com as cores do arco-íris em volta (abre o seletor do Windows)
+            for k in 0..12 {
+                let (a0, a1, hh) = (k as f32 * 6.2832 / 12.0, (k + 1) as f32 * 6.2832 / 12.0, k as f32 / 12.0 * 6.0);
+                let (r_, g_, b_) = (((hh - 3.0).abs() - 1.0).clamp(0.0, 1.0), (2.0 - (hh - 2.0).abs()).clamp(0.0, 1.0), (2.0 - (hh - 4.0).abs()).clamp(0.0, 1.0));
+                br.SetColor(&col(r_, g_, b_, 1.0));
+                rt.DrawLine(pt(ce.x + 9.0 * a0.cos(), ce.y + 9.0 * a0.sin()), pt(ce.x + 9.0 * a1.cos(), ce.y + 9.0 * a1.sin()), br, 3.0, None);
+            }
+            br.SetColor(&pv().custom);
+            rt.FillEllipse(&ell(ce, 6.0, 6.0), br);
+        } else {
+            br.SetColor(&COLORS[i]);
+            rt.FillEllipse(&ell(ce, 9.0, 9.0), br);
+            br.SetColor(&c2(dark, col(1.0, 1.0, 1.0, 0.3), col(0.0, 0.0, 0.0, 0.25)));
+            rt.DrawEllipse(&ell(ce, 9.0, 9.0), br, 1.0, None);
+        }
         if i == a().color {
             br.SetColor(&col(0.04, 0.52, 1.0, 1.0));
             rt.DrawEllipse(&ell(ce, 12.5, 12.5), br, 2.0, None);
         }
         a().mbtns.push(MBtn { kind: 1, arg: i as i32, r: rf(x, cy - 12.0, x + 22.0, cy + 12.0) });
         x += 28.0;
+    }
+    if !pv().hex.0.is_null() {
+        let s = sc();
+        let _ = SetWindowPos(pv().hex, None, ((x + 4.0) * s).round() as i32, ((cy - 11.0) * s).round() as i32, (78.0 * s).round() as i32, (22.0 * s).round() as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+        x += 90.0;
+    }
+    x += 10.0;
+    for i in 0..4 {
+        // espessura: quatro bolinhas de tamanhos crescentes
+        let r = rf(x, cy - 14.0, x + 26.0, cy + 14.0);
+        if i == pv().esp {
+            br.SetColor(&c2(dark, col(1.0, 1.0, 1.0, 0.18), col(0.0, 0.0, 0.0, 0.10)));
+            rt.FillRoundedRectangle(&rr(r, 6.0, 6.0), br);
+        }
+        br.SetColor(&c2(dark, col(1.0, 1.0, 1.0, 0.85), col(0.0, 0.0, 0.0, 0.75)));
+        let rad = 1.5 + i as f32 * 1.8;
+        rt.FillEllipse(&ell(pt(x + 13.0, cy), rad, rad), br);
+        a().mbtns.push(MBtn { kind: 4, arg: i as i32, r });
+        x += 30.0;
     }
     x += 14.0;
     let u = rf(x, cy - 14.0, x + 32.0, cy + 14.0);
@@ -1565,7 +1802,14 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             }
                             a().tool = arg;
                         }
-                        1 => a().color = arg as usize,
+                        1 => {
+                            if arg as usize == COR_PROPRIA {
+                                pick_color(h);
+                            } else {
+                                a().color = arg as usize;
+                            }
+                        }
+                        4 => pv().esp = (arg as usize).min(ESPESSURAS.len() - 1),
                         2 => {
                             if a().anns.pop().is_some() {
                                 a().dirty = true;
@@ -1589,7 +1833,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         let sw = 180.0 * if a().pdf { 1.0 } else { (a().pages[pg as usize].w / 900.0).max(1.0) };
                         for s_ in a().sign.clone() {
                             let pts = s_.iter().map(|q| pt(at.x + q.x * sw, at.y + q.y * sw - sw * 0.15)).collect();
-                            a().anns.push(Ann { page: pg, tool: T_SIGN, col: COLORS[0], pts, text: String::new() });
+                            a().anns.push(Ann { page: pg, tool: T_SIGN, col: COLORS[0], pts, text: String::new(), ..Default::default() });
                         }
                         a().dirty = true;
                         invalidate();
@@ -1604,13 +1848,16 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     } else if tool == T_HILITE && a().color == 0 {
                         COLORS[3]
                     } else {
-                        COLORS[a().color]
+                        color_now()
                     };
                     let mut pts = vec![at];
                     if !matches!(tool, T_PEN | T_HILITE | T_SIGN) {
                         pts.push(at);
                     }
-                    a().cur = Ann { page: pg, tool, col: c, pts, text: String::new() };
+                    a().cur = Ann { page: pg, tool, col: c, pts, text: String::new(), ..Default::default() };
+                    if !matches!(tool, T_SIGN | T_TEXT | T_CROP) {
+                        a().cur.w = ESPESSURAS[pv().esp];
+                    }
                     a().drawing = true;
                     SetCapture(h);
                     return LRESULT(0);
@@ -1690,6 +1937,11 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     a().sign.clear();
                     a().sign_capture = false;
                     invalidate();
+                } else if !a().markup && get_y_lparam(l) as f32 / sc() > a().tb {
+                    // na página: o menu do arquivo (Copiar Imagem, Mostrar na Pasta, Abrir com...)
+                    let mut p = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                    let _ = ClientToScreen(h, &mut p);
+                    file_menu(h, p);
                 }
             }
             WM_PV_TEXTO => {
@@ -2014,9 +2266,9 @@ fn main() {
                     let r = |x: f32, y: f32| pt(pw * x, ph * y);
                     let ex = [(T_RECT, 1, vec![r(0.1, 0.1), r(0.45, 0.4)]), (T_OVAL, 5, vec![r(0.55, 0.15), r(0.9, 0.45)]), (T_ARROW, 4, vec![r(0.2, 0.8), r(0.6, 0.55)]), (T_PEN, 2, (0..40).map(|k| r(0.1 + k as f32 * 0.02, 0.7 + (k as f32 * 0.4).sin() * 0.05)).collect())];
                     for (t, c, pts) in ex {
-                        a().anns.push(Ann { page: 0, tool: t, col: COLORS[c], pts, text: String::new() });
+                        a().anns.push(Ann { page: 0, tool: t, col: COLORS[c], pts, text: String::new(), ..Default::default() });
                     }
-                    a().anns.push(Ann { page: 0, tool: T_TEXT, col: COLORS[0], pts: vec![r(0.55, 0.75)], text: "Rust".into() });
+                    a().anns.push(Ann { page: 0, tool: T_TEXT, col: COLORS[0], pts: vec![r(0.55, 0.75)], text: "Rust".into(), ..Default::default() });
                 }
             }
             SetTimer(h, 7, 300, None);

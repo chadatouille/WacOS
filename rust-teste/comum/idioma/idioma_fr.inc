@@ -331,3 +331,5 @@
 { L"Nenhum aparelho", L"Aucun appareil" },
 { L"Procurando…", L"Recherche…" },
 { L"Este PC", L"Ce PC" },
+{ L"Copiar Imagem", L"Copier l’image" },
+{ L"Mostrar na Pasta", L"Afficher dans le dossier" },

@@ -526,3 +526,5 @@
 { L"Nenhum aparelho", L"No devices" },
 { L"Procurando…", L"Searching…" },
 { L"Este PC", L"This PC" },
+{ L"Copiar Imagem", L"Copy Image" },
+{ L"Mostrar na Pasta", L"Show in Folder" },
