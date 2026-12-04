@@ -232,6 +232,8 @@ pub fn mesa_dock() -> Page {
     // barrinha na borda onde o Dock oculto fica (sugestão do Discord)
     let mut barra = flag1("Mostrar barra quando o Dock estiver oculto", "dock_barra_oculto", "1");
     barra.enabled = matches!(setting("ocultar", "0").as_str(), "1" | "inteligente");
+    // Dock sempre visível sem reservar espaço: as janelas maximizadas usam a tela inteira e passam por baixo do Dock
+    let reserva = flag1("Reservar espaço para o Dock", "dock_reservar", "1");
     // issue #8: a janela minimizada vai para o ícone do app
     let min_icon = flag1("Minimizar janelas no ícone do aplicativo", "dock_minimizar_no_icone", "0");
     let anim = flag1("Animar aplicativos ao abrir", "animar_abertura", "1");
@@ -254,7 +256,7 @@ pub fn mesa_dock() -> Page {
     // issue #452: as janelas voltam para dentro ao soltar por cima da barra de menus ou do Dock (como no Mac)
     let limites = flag1("Manter as janelas entre a barra de menus e o Dock", "limitar_janelas", "1");
     let pers = link("Personalizar o Dock…", || push_page("Personalizar o Dock", personalizar_dock), 0, 0);
-    p.groups.push(g(vec![size, mag, mag_size, pos, mon_row, hide, barra, min_icon, anim, ind, cont, previa, previa_tam, previa_atraso, limites, dl, pers], "Dock", ""));
+    p.groups.push(g(vec![size, mag, mag_size, pos, mon_row, hide, barra, reserva, min_icon, anim, ind, cont, previa, previa_tam, previa_atraso, limites, dl, pers], "Dock", ""));
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
     let icons = toggle("Mostrar ícones na mesa", || setting("mesa_icones", "1") != "0", |v| set_setting("mesa_icones", if v { "1" } else { "0" }), "");
     let pers_mesa = link("Personalizar a Mesa…", || push_page("Personalizar a Mesa", personalizar_mesa), 0, 0);

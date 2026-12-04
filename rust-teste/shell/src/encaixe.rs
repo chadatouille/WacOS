@@ -63,17 +63,49 @@ fn set_arranging(on: bool) {
         let _ = SystemParametersInfoW(SPI_SETWINARRANGING, on as u32, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     }
 }
-/// o encaixe do Windows desligado só nesta sessão (sem gravar)
+fn get_spi(get: SYSTEM_PARAMETERS_INFO_ACTION) -> bool {
+    let mut v = BOOL(0);
+    unsafe {
+        let _ = SystemParametersInfoW(get, 0, Some(&mut v as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    v.as_bool()
+}
+fn set_spi(set: SYSTEM_PARAMETERS_INFO_ACTION, on: bool) {
+    unsafe {
+        let _ = SystemParametersInfoW(set, on as u32, Some(on as usize as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+}
+/// O encaixe do Windows sai só nesta sessão (sem gravar): com ele ligado, o Windows também agia na borda.
+/// Desligar o "Ajustar janelas" inteiro (SPI_SETWINARRANGING) também tirava o "arrastar uma janela maximizada pela barra
+/// de título para restaurá-la": a janela maximizada (Chrome, Discord, apps Electron, sem a nossa DLL) não saía do lugar.
+/// Agora o mestre fica ligado e só as partes que brigam com o nosso encaixe saem: encaixar ao arrastar até a borda
+/// (DOCKMOVING) e maximizar na vertical ao redimensionar (SNAPSIZING); arrastar para restaurar (DRAGFROMMAXIMIZE) fica.
 fn silence_windows() {
     let st = s();
-    if !get_arranging() {
+    if get_spi(SPI_GETWINARRANGING) && !get_spi(SPI_GETDOCKMOVING) && !get_spi(SPI_GETSNAPSIZING) && get_spi(SPI_GETDRAGFROMMAXIMIZE) {
         return;
     }
     if !st.turned_off {
-        st.win_before = true;
+        st.win_before = get_arranging();
         st.turned_off = true;
     }
-    set_arranging(false);
+    set_arranging(true);
+    set_spi(SPI_SETDOCKMOVING, false);
+    set_spi(SPI_SETSNAPSIZING, false);
+    set_spi(SPI_SETDRAGFROMMAXIMIZE, true);
+}
+/// ao sair: o que está gravado no registro (Painel de Controle\Área de Trabalho), como o Windows faria ao entrar
+fn restore_windows() {
+    let reg = |name: PCWSTR, def: bool| -> bool {
+        let mut v = [0u16; 8];
+        let mut n = 16u32;
+        let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Control Panel\\Desktop"), name, RRF_RT_REG_SZ, None, Some(v.as_mut_ptr() as *mut _), Some(&mut n)).is_ok() };
+        if ok { v[0] == '1' as u16 } else { def }
+    };
+    set_arranging(reg(w!("WindowArrangementActive"), true));
+    set_spi(SPI_SETDOCKMOVING, reg(w!("DockMoving"), true));
+    set_spi(SPI_SETSNAPSIZING, reg(w!("SnapSizing"), true));
+    set_spi(SPI_SETDRAGFROMMAXIMIZE, reg(w!("DragFromMaximize"), true));
 }
 fn visible(h: HWND, wr: &mut RECT) -> RECT {
     unsafe {
@@ -401,7 +433,10 @@ pub fn start() {
                 apps::ours().push(st.prev);
             }
         }
-        if enabled() {
+        // Com o nosso encaixe, e também sem encaixe nenhum ("Ajustar janelas" desligado nos Ajustes do Windows, com ou sem
+        // "Usar o encaixe do Windows"): o Windows não encaixa, mas uma janela maximizada continua saindo do lugar ao ser
+        // arrastada pela barra de título. Só "Usar o encaixe do Windows" com o "Ajustar janelas" ligado deixa o Windows.
+        if !use_windows_snap() || !windows_snap_on() {
             silence_windows();
         } else if use_windows_snap() && windows_snap_on() {
             // devolve o do Windows (pode ter ficado desligado de uma sessão fechada à força)
@@ -431,7 +466,7 @@ pub fn stop() {
     hide();
     // o encaixe do Windows volta como estava (sem gravar: o registro nunca mudou)
     if st.turned_off {
-        set_arranging(st.win_before);
+        restore_windows();
         st.turned_off = false;
     }
 }

@@ -486,3 +486,4 @@
 { L"Mostrar barra quando o Dock estiver oculto", L"Show bar when the Dock is hidden" },
 { L"Mostrar os contadores dos apps", L"Show app counters" },
 { L"O número de mensagens que o app mostra na barra de tarefas do Windows (WhatsApp, Telegram e outros).", L"The number of messages the app shows on the Windows taskbar (WhatsApp, Telegram and others)." },
+{ L"Reservar espaço para o Dock", L"Reserve space for the Dock (windows stop above it)" },

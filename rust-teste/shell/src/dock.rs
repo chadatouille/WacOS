@@ -3408,7 +3408,9 @@ pub fn posicao() -> i32 {
 }
 /// a espessura do Dock na borda dele (+ a folga, dock_folga); com ocultação, nada
 pub fn reserved_height() -> i32 {
-    if d().icons.0.is_null() || d().autohide || d().desligado {
+    // dock_reservar=0: o Dock fica sempre visível, mas não tira espaço das janelas (elas passam por baixo). Com o
+    // Explorer brigando pela área de trabalho, a reserva fazia o Dock e as janelas tremerem a cada segundo
+    if d().icons.0.is_null() || d().autohide || d().desligado || shell::setting("dock_reservar", "1") == "0" {
         return 0;
     }
     ((d().tile + pad_top() + pad_bottom() + margin() + d().folga_pt) * sc()).round() as i32
