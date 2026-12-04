@@ -2644,7 +2644,9 @@ fn context_menu(i: usize) {
         m.push(mi(&tr("Mostrar Todas as Janelas"), 13));
         m.push(mi(&tr("Ocultar"), 14));
         if !a.finder {
-            m.push(mi(&tr("Encerrar"), 15));
+            // Encerrar pede para fechar (como o X); Forçar Encerramento termina a tarefa, como no Mac
+            m.push(mi(&tr("Encerrar"), 24));
+            m.push(mi(&tr("Forçar Encerramento"), 15));
         }
     } else {
         m.push(mi(&tr("Abrir"), 16));
@@ -2680,6 +2682,7 @@ fn context_menu(i: usize) {
         13 => missioncontrol::toggle_app(&apps::expose_id_of(&ap.id, &ap.exe), &ap.name), // como no Mac: o Exposé do app
         14 => apps::hide(ap),
         15 => apps::quit(ap),
+        24 => apps::close(ap),
         16 => {
             apps::launch(ap, "");
             update();

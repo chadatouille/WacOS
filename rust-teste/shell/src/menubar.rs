@@ -2292,6 +2292,7 @@ fn click(p: Ponto, right: bool) {
                 // issue #447: fechar o app de segundo plano direto daqui (antes só pelo "Menu do App", achando o Sair dele)
                 item.sub.push(sep());
                 item.sub.push(it(&tr("Encerrar"), 1006 + i * 8));
+                item.sub.push(it(&tr("Forçar Encerramento"), 1007 + i * 8));
                 if na_barra.contains(&i) {
                     da_barra.push(item);
                 } else {
@@ -2321,7 +2322,8 @@ fn click(p: Ponto, right: bool) {
                             crate::barraicones::choose(&name, &crate::barraicones::file_key(&t));
                         }
                         5 => crate::barraicones::restore(&t),
-                        6 => encerra_bandeja(&t),
+                        6 => encerra_bandeja(&t, false),
+                        7 => encerra_bandeja(&t, true),
                         _ => tray::click(i, if op == 1 { WM_RBUTTONUP } else { WM_LBUTTONUP }, spt),
                     }
                 }
@@ -3287,9 +3289,9 @@ pub fn foto(w_: f32) {
 }
 fn _uso(_: &Mutex<()>, _: HKEY) {}
 
-/// "Encerrar" de um app da bandeja (issue #447): como o Encerrar do Dock, fecha o processo dono do ícone. O Explorador, o
-/// próprio Shell e os processos do sistema ficam de fora.
-fn encerra_bandeja(t: &tray::TrayIcon) {
+/// "Encerrar" de um app da bandeja (issue #447): pede às janelas do processo dono do ícone para fechar (WM_CLOSE, como o
+/// X); "Forçar Encerramento" termina o processo. O Explorador, o próprio Shell e os processos do sistema ficam de fora.
+fn encerra_bandeja(t: &tray::TrayIcon, forcar: bool) {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(t.hwnd, Some(&mut pid));
@@ -3300,6 +3302,20 @@ fn encerra_bandeja(t: &tray::TrayIcon) {
         let nome = exe.rsplit(['\\', '/']).next().unwrap_or("").to_string();
         if nome.is_empty() || ["explorer.exe", "dwm.exe", "csrss.exe", "winlogon.exe", "svchost.exe", "sihost.exe", "taskhostw.exe"].contains(&nome.as_str()) || exe.contains("\\windows\\system32\\") {
             log!("bandeja: {nome} é do sistema; não é encerrado");
+            return;
+        }
+        if !forcar {
+            // as janelas de cima do processo (sem dono): cada uma recebe o pedido de fechar
+            unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+                let mut p = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut p));
+                if p == l.0 as u32 && GetWindow(h, GW_OWNER).map(|o| o.0.is_null()).unwrap_or(true) {
+                    let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                TRUE
+            }
+            let _ = EnumWindows(Some(cb), LPARAM(pid as isize));
+            log!("bandeja: pedido para fechar {nome} (pid {pid})");
             return;
         }
         if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {

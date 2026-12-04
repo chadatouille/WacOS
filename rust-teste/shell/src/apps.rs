@@ -1870,7 +1870,17 @@ pub fn hide(a: &mut App) {
         log!("dock: {} oculto ({} janelas)", a.name, hs.len());
     }
 }
-/// Encerrar = como o "Finalizar tarefa": mata os processos das janelas do app na hora
+/// Fechar com calma (o "Encerrar" do Dock): pede a cada janela do app para fechar (WM_CLOSE), como o X da janela; o app
+/// pode salvar, perguntar ou ficar na bandeja. O Forçar Encerramento (quit) continua matando na hora.
+pub fn close(a: &mut App) {
+    for w_ in &a.wins {
+        unsafe {
+            let _ = PostMessageW(w_.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    log!("dock: pedido para fechar {} ({} janelas)", a.name, a.wins.len());
+}
+/// Forçar Encerramento = como o "Finalizar tarefa": mata os processos das janelas do app na hora
 pub fn quit(a: &mut App) {
     let mut pids: Vec<u32> = Vec::new();
     unsafe {
