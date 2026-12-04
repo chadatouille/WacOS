@@ -506,8 +506,22 @@ pub unsafe fn draw_icon_grid(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Sol
     let tf_label = s().f.label.clone();
     let active = s().win_active;
     let n = s().items.len() as i32;
+    let secoes = grid_secoes();
     let mut i = first_row * cols_;
-    while i < n && i < (last_row + 1) * cols_ {
+    if secoes {
+        // títulos das seções e todos os discos (são poucos)
+        i = 0;
+        let rs = primeiro_remoto();
+        b.SetColor(&pal.text2);
+        let tf_g = s().f.group.clone();
+        for k in 0..2 {
+            let t = tr(if k == 1 { "Locais Remotos" } else { "Locais" });
+            let top = if k == 1 { cell_doc(rs).top - SECAO_H } else { lay::GRID_PAD };
+            let r = to_view(rf(grid_left() + 6.0, top + 4.0, content_rect().right - 12.0, top + SECAO_H));
+            text(rt, &t, &tf_g, r, &br(b));
+        }
+    }
+    while i < n && (secoes || i < (last_row + 1) * cols_) {
         let e = s().items[i as usize].clone();
         let ir = to_view(icon_doc(i as usize));
         if e.sel || i == s().drop_hi {

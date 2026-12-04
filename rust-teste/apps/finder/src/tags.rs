@@ -2,7 +2,11 @@
 //! ("arquivo:Arquivos.Etiquetas"), o equivalente aos atributos estendidos do Mac. Gravar o fluxo mudaria a data de
 //! modificação; as datas originais são restauradas. Um índice em %APPDATA%\Arquivos\etiquetas.txt guarda onde há
 //! etiquetas, para a barra lateral listar todos os itens de uma cor sem varrer o disco.
+//! Onde o fluxo não pode ser gravado (a raiz do disco do sistema, que só o administrador altera; discos de rede; discos
+//! FUSE como rclone e SSHFS), a etiqueta fica só no índice, marcada com um "\t*" no fim da linha.
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Mutex;
 
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Storage::FileSystem::*;
@@ -20,28 +24,41 @@ pub fn tema(tahoe: bool, dark: bool) {
 pub fn color(i: usize) -> u32 {
     COLORS.get()[i]
 }
-static INDEX: Global<Option<BTreeMap<String, (u32, String)>>> = Global::new(None);
+/// caminho em minúsculas -> (máscara, caminho original, só no índice); Read roda também fora da thread da interface
+struct Item {
+    mask: u32,
+    path: String,
+    so_indice: bool,
+}
+static INDEX: Mutex<Option<BTreeMap<String, Item>>> = Mutex::new(None);
 fn index_file() -> std::path::PathBuf {
     let d = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Arquivos");
     let _ = std::fs::create_dir_all(&d);
     d.join("etiquetas.txt")
 }
-fn index() -> &'static mut BTreeMap<String, (u32, String)> {
-    INDEX.get().get_or_insert_with(|| {
+fn with_index<R>(f: impl FnOnce(&mut BTreeMap<String, Item>) -> R) -> R {
+    let mut g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(|| {
         let mut m = BTreeMap::new();
         for l in comum::app2d::read_lines(&index_file()) {
             if let Some((n, p)) = l.split_once('\t') {
-                m.insert(p.to_lowercase(), (n.trim().parse().unwrap_or(0), p.to_string()));
+                let (p, so) = match p.strip_suffix("\t*") {
+                    Some(p) => (p, true),
+                    None => (p, false),
+                };
+                m.insert(p.to_lowercase(), Item { mask: n.trim().parse().unwrap_or(0), path: p.to_string(), so_indice: so });
             }
         }
         m
-    })
+    });
+    f(m)
 }
-fn save_index() {
-    let l: Vec<String> = index().values().filter(|v| v.0 != 0).map(|(m, p)| format!("{m}\t{p}")).collect();
+fn save_index(m: &BTreeMap<String, Item>) {
+    let l: Vec<String> = m.values().filter(|v| v.mask != 0).map(|v| format!("{}\t{}{}", v.mask, v.path, if v.so_indice { "\t*" } else { "" })).collect();
     comum::app2d::write_lines(&index_file(), &l);
 }
-/// só discos locais (fluxos em rede são lentos ou não existem)
+/// só discos locais NTFS de verdade (fluxos em rede são lentos ou não existem; discos FUSE, como o rclone, se dizem
+/// fixos mas não têm fluxos: a resposta fica guardada por letra)
 fn supported(path: &str) -> bool {
     let b = path.as_bytes();
     if b.len() < 3 || b[1] != b':' {
@@ -49,22 +66,56 @@ fn supported(path: &str) -> bool {
     }
     let root = wz(&format!("{}:\\", b[0] as char));
     let t = unsafe { GetDriveTypeW(pc(&root)) };
-    t == 3 || t == 2 // DRIVE_FIXED, DRIVE_REMOVABLE
+    if !(t == 3 || t == 2) {
+        // DRIVE_FIXED, DRIVE_REMOVABLE
+        return false;
+    }
+    static FUSE: [AtomicU8; 26] = [const { AtomicU8::new(0) }; 26]; // 0 = não sei, 1 = FUSE, 2 = normal
+    let d = (b[0].to_ascii_uppercase() as usize).wrapping_sub(b'A' as usize);
+    if d >= 26 {
+        return false;
+    }
+    if FUSE[d].load(Ordering::Relaxed) == 0 {
+        let mut fs = [0u16; 64];
+        unsafe {
+            let _ = GetVolumeInformationW(pc(&root), None, None, None, None, Some(&mut fs));
+        }
+        let n = fs.iter().position(|&c| c == 0).unwrap_or(0);
+        let nome = String::from_utf16_lossy(&fs[..n]).to_uppercase();
+        FUSE[d].store(if nome.starts_with("FUSE") { 1 } else { 2 }, Ordering::Relaxed);
+    }
+    FUSE[d].load(Ordering::Relaxed) == 2
+}
+/// etiqueta guardada só no índice (0 se não houver)
+fn so_indice(path: &str) -> u32 {
+    with_index(|m| m.get(&path.to_lowercase()).filter(|v| v.so_indice).map(|v| v.mask).unwrap_or(0))
 }
 /// máscara de bits (bit n = etiqueta n)
 pub fn read(path: &str) -> u32 {
     if !supported(path) {
-        return 0;
+        return so_indice(path);
     }
     match std::fs::read(format!("{path}:Arquivos.Etiquetas")) {
         Ok(b) => String::from_utf8_lossy(&b).trim().parse::<u32>().unwrap_or(0) & ((1 << COUNT) - 1),
-        Err(_) => 0,
+        Err(_) => so_indice(path),
     }
+}
+/// sem fluxo: grava só no índice
+fn write_so_indice(path: &str, mask: u32) -> bool {
+    with_index(|m| {
+        if mask != 0 {
+            m.insert(path.to_lowercase(), Item { mask, path: path.into(), so_indice: true });
+        } else {
+            m.remove(&path.to_lowercase());
+        }
+        save_index(m);
+    });
+    true
 }
 /// preserva as datas do arquivo
 pub fn write(path: &str, mask: u32) -> bool {
     if !supported(path) {
-        return false;
+        return std::path::Path::new(path).exists() && write_so_indice(path, mask);
     }
     let pw = wz(path);
     unsafe {
@@ -87,39 +138,46 @@ pub fn write(path: &str, mask: u32) -> bool {
             let _ = CloseHandle(h);
         }
         if !ok {
-            return false;
+            // a raiz do disco do sistema (só o administrador altera) e afins: fica só no índice
+            return write_so_indice(path, mask);
         }
     }
-    if mask != 0 {
-        index().insert(path.to_lowercase(), (mask, path.into()));
-    } else {
-        index().remove(&path.to_lowercase());
-    }
-    save_index();
+    with_index(|m| {
+        if mask != 0 {
+            m.insert(path.to_lowercase(), Item { mask, path: path.into(), so_indice: false });
+        } else {
+            m.remove(&path.to_lowercase());
+        }
+        save_index(m);
+    });
     true
 }
 /// todos os itens com a etiqueta (pelo índice), conferindo no próprio arquivo
 pub fn tagged(tag: usize) -> Vec<String> {
+    let lista: Vec<(String, u32, String, bool)> = with_index(|m| m.iter().map(|(k, v)| (k.clone(), v.mask, v.path.clone(), v.so_indice)).collect());
     let mut out = Vec::new();
-    let mut changed = false;
-    let keys: Vec<String> = index().keys().cloned().collect();
-    for k in keys {
-        let (mask, path) = index()[&k].clone();
-        let real = if std::path::Path::new(&path).exists() { read(&path) } else { 0 };
+    let mut mudancas: Vec<(String, u32)> = Vec::new();
+    for (k, mask, path, so) in lista {
+        // só no índice: nada a conferir no arquivo (e um disco de rede desligado não deve travar a lista)
+        let real = if so { mask } else if std::path::Path::new(&path).exists() { read(&path) } else { 0 };
         if real != mask {
-            changed = true;
-            if real == 0 {
-                index().remove(&k);
-                continue;
-            }
-            index().get_mut(&k).unwrap().0 = real;
+            mudancas.push((k, real));
         }
         if real & (1 << tag) != 0 {
             out.push(path);
         }
     }
-    if changed {
-        save_index();
+    if !mudancas.is_empty() {
+        with_index(|m| {
+            for (k, real) in mudancas {
+                if real == 0 {
+                    m.remove(&k);
+                } else if let Some(v) = m.get_mut(&k) {
+                    v.mask = real;
+                }
+            }
+            save_index(m);
+        });
     }
     out
 }

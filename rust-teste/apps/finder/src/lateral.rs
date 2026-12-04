@@ -162,8 +162,9 @@ fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]
             continue; // PR #343: a unidade do Google Drive aparece na nuvem
         }
         let label = sh_display_name(&root);
-        let e = side(if label.is_empty() { &root } else { &label }, &root, if t == DRIVE_REMOTE { 0xE968 } else if t == DRIVE_REMOVABLE { 0xE88E } else { 0xEDA2 }, false);
-        if t == DRIVE_REMOTE { remotos.push(e) } else { out.push(e) }
+        let rede = disco_rede(&root, t);  // rclone e SSHFS se dizem fixos: vão para "Locais Remotos" também
+        let e = side(if label.is_empty() { &root } else { &label }, &root, if rede { 0xE968 } else if t == DRIVE_REMOVABLE { 0xE88E } else { 0xEDA2 }, false);
+        if rede { remotos.push(e) } else { out.push(e) }
     }
     // PR #343: os locais de rede salvos no Explorador (atalhos .lnk, inclusive as pastas do NetHood)
     let net = known_folder(&FOLDERID_NetHood);

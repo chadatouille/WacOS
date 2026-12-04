@@ -647,6 +647,9 @@ pub fn entry_from_path(p: &str) -> Option<Entry> {
     let md = std::fs::metadata(p).ok()?;
     use std::os::windows::fs::MetadataExt;
     let mut e = Entry { path: p.into(), name: file_name(p), dir: md.is_dir(), mtime: md.last_write_time(), size: md.file_size(), ctime: md.creation_time(), ..Default::default() };
+    if e.name.is_empty() {
+        e.name = display_name(p); // raiz de disco ("D:\"): o nome do volume, como em Este Computador
+    }
     e.label = e.name.clone();
     strip_lnk(&mut e);
     if e.dir {

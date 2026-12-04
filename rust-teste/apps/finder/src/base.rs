@@ -28,6 +28,8 @@ pub struct Entry {
     pub ctime: u64,
     /// etiquetas (bit n = cor n)
     pub tags: u32,
+    /// Este Computador: disco de rede (vai para a seção "Locais Remotos")
+    pub remote: bool,
     pub sel: bool,
     /// Lixeira: pasta de onde o item saiu
     pub origin: String,
@@ -314,8 +316,48 @@ pub fn local_st(ft: u64) -> SYSTEMTIME {
     }
     st
 }
+/// Disco de rede: mapeado (\\servidor\pasta) ou montado por WinFsp/FUSE (rclone, SSHFS), que o Windows às vezes
+/// declara como disco fixo mas cujo sistema de arquivos se chama "FUSE-...".
+pub fn disco_rede(root: &str, tipo: u32) -> bool {
+    if tipo == 4 {
+        return true; // DRIVE_REMOTE
+    }
+    if tipo != 3 {
+        return false; // só um "fixo" pode ser FUSE
+    }
+    let rw = wz(root);
+    let mut fs = [0u16; 64];
+    unsafe {
+        let _ = comum::windows::Win32::Storage::FileSystem::GetVolumeInformationW(pc(&rw), None, None, None, None, Some(&mut fs));
+    }
+    let n = fs.iter().position(|&c| c == 0).unwrap_or(0);
+    String::from_utf16_lossy(&fs[..n]).to_uppercase().starts_with("FUSE")
+}
+/// Este Computador com discos locais e de rede: duas seções, como na barra lateral ("Locais" / "Locais Remotos")
+pub fn secoes_pc() -> bool {
+    if s().tag_view != VIEW_COMPUTER || matches!(s().view, View::Columns | View::Gallery) {
+        return false;
+    }
+    let (mut loc, mut rem) = (false, false);
+    for e in &s().items {
+        if e.remote { rem = true } else { loc = true }
+    }
+    loc && rem
+}
+/// índice do primeiro disco de rede (vêm depois dos locais)
+pub fn primeiro_remoto() -> usize {
+    s().items.iter().position(|e| e.remote).unwrap_or(s().items.len())
+}
+/// ícones em "Este Computador" com seções: um título em cima dos locais e outro antes dos de rede (numa linha nova)
+pub const SECAO_H: f32 = 30.0;
+pub fn grid_secoes() -> bool {
+    s().view == View::Icons && secoes_pc()
+}
 /// Grupo de um item: (ordem, título). Os títulos seguem o Finder em português.
 pub fn group_of(e: &Entry) -> (i32, String) {
+    if secoes_pc() {
+        return if e.remote { (1, tr("Locais Remotos")) } else { (0, tr("Locais")) };
+    }
     match group_by() {
         GroupBy::Kind => {
             if e.dir {
@@ -411,6 +453,10 @@ pub fn sort_items() {
     let mut idx: Vec<usize> = (0..items.len()).collect();
     idx.sort_by(|&ia, &ib| {
         let (a, b) = (&items[ia], &items[ib]);
+        if s().tag_view == VIEW_COMPUTER && a.remote != b.remote {
+            // discos locais antes dos de rede
+            return if b.remote { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+        }
         if gb != GroupBy::None && keys[ia].0 != keys[ib].0 {
             return keys[ia].0.cmp(&keys[ib].0);
         }
@@ -494,8 +540,9 @@ pub fn build_rows() {
     let mut y = 0.0;
     let mut last = -1;
     let rh = list_row_h();
+    let secoes = secoes_pc();
     for i in 0..s().items.len() {
-        if gb != GroupBy::None {
+        if gb != GroupBy::None || secoes {
             let g = group_of(&s().items[i]);
             if g.0 != last {
                 rows.push(ListRow { item: -1, title: g.1, y, h: list_lay::GROUP_H });
@@ -697,6 +744,10 @@ pub fn doc_height() -> f32 {
         }
         View::Icons => {
             let cols = columns();
+            if grid_secoes() {
+                let (k, n) = (primeiro_remoto() as i32, s().items.len() as i32);
+                return ((k + cols - 1) / cols + (n - k + cols - 1) / cols) as f32 * cell_h() + 2.0 * lay::GRID_PAD + 2.0 * SECAO_H;
+            }
             let rows = (s().items.len() as i32 + cols - 1) / cols;
             rows as f32 * cell_h() + 2.0 * lay::GRID_PAD
         }
@@ -728,8 +779,18 @@ pub fn cell_doc(i: usize) -> RectF {
         View::Icons => {
             let cols = columns() as usize;
             let cw = cell_w();
-            let x = grid_left() + (i % cols) as f32 * cw;
-            let y = lay::GRID_PAD + (i / cols) as f32 * cell_h();
+            let (mut row, mut colx, mut y0) = (i / cols, i % cols, lay::GRID_PAD);
+            if grid_secoes() {
+                let k = primeiro_remoto();
+                y0 += SECAO_H;
+                if i >= k {
+                    row = (k + cols - 1) / cols + (i - k) / cols;
+                    colx = (i - k) % cols;
+                    y0 += SECAO_H;
+                }
+            }
+            let x = grid_left() + colx as f32 * cw;
+            let y = y0 + row as f32 * cell_h();
             rf(x, y, x + cw, y + cell_h())
         }
     }
@@ -834,6 +895,15 @@ pub fn hit_item_ex(p: Ponto, range: bool) -> i32 {
             } else {
                 -1
             }
+        }
+        View::Icons if grid_secoes() => {
+            // poucos itens (os discos): confere um a um
+            for i in 0..n {
+                if inr(&inflate(icon_doc(i), 4.0), d) || inr(&label_doc(i), d) {
+                    return i as i32;
+                }
+            }
+            -1
         }
         View::Icons => {
             let cols = columns();

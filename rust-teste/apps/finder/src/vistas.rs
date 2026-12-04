@@ -57,6 +57,7 @@ pub fn load_tag_items() {
             let Some(mut e) = entry_from_path(&root) else { continue };
             e.name = display_name(&root);
             e.label = e.name.clone();
+            e.remote = disco_rede(&root, t);
             e.path = root;
             s().all.push(e);
         }
