@@ -302,3 +302,5 @@
 { L"Ele aparece com o ponteiro perto dele, com uma notificação, o volume ou o Caps Lock.", L"Il apparaît quand le pointeur s’en approche, avec une notification, le volume ou le Verr. Maj." },
 { L"Win+E abre Este Computador", L"Win+E ouvre Ce PC" },
 { L"Dock nos Monitores", L"Dock sur les écrans" },
+{ L"Também mostrar o banner no canto", L"Afficher aussi la bannière dans le coin" },
+{ L"A notificação aparece na ilha e no banner do canto, também por cima de vídeos em tela cheia.", L"La notification apparaît dans l’île et dans la bannière du coin, même par-dessus les vidéos en plein écran." },

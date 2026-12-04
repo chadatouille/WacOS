@@ -2575,20 +2575,35 @@ fn local_tm(secs: i64) -> SYSTEMTIME {
     // segundos Unix → FILETIME (100 ns desde 1601) → hora local
     ft_to_st((secs + 11_644_473_600) * 10_000_000)
 }
+/// ilha_notificacoes_banner=1 ("Também mostrar o banner no canto"): o banner aparece mesmo quando a ilha mostra a
+/// notificação, e só um jogo em tela cheia exclusiva (Direct3D) ou uma apresentação o calam (vídeo ou app em tela cheia
+/// sem borda recebem o banner por cima, como no Mac)
+fn banner_sempre() -> bool {
+    shell::setting("ilha_notificacoes_banner", "0") == "1"
+}
 fn banner_show_note(nt: Note) {
     let st = n();
-    // jogo ou vídeo em tela cheia: sem banner (a notificação fica na Central)
-    if crate::principal::nao_incomodar(Default::default()) {
+    let sempre = banner_sempre();
+    let calar = if sempre {
+        use comum::windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+        matches!(unsafe { SHQueryUserNotificationState() }, Ok(q) if q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE)
+    } else {
+        // jogo ou vídeo em tela cheia: sem banner (a notificação fica na Central)
+        crate::principal::nao_incomodar(Default::default())
+    };
+    if calar {
         log!("notificação: banner calado (app em tela cheia)");
         return;
     }
-    // Ilha Dinâmica ligada: a notificação aparece nela, no lugar do banner do canto
+    // Ilha Dinâmica ligada: a notificação aparece nela, no lugar do banner do canto (ou junto com ele, se "sempre")
     if !st.open && !st.closing && ilha::notificacao(&nt.app, &nt.title, &nt.body) {
         log!("notificação na ilha: {}", nt.app);
-        return;
+        if !sempre {
+            return;
+        }
     }
     let nosso = !nt.aumid.is_empty() && nt.aumid.starts_with(&format!("{}\\", shell::dir()));
-    if st.open || st.closing || (!banners_on() && !nosso) || (st.bwnd.0.is_null() && st.foto.is_none()) {
+    if st.open || st.closing || (!banners_on() && !nosso && !sempre) || (st.bwnd.0.is_null() && st.foto.is_none()) {
         return;
     }
     let first = st.bans.is_empty();
@@ -2795,8 +2810,16 @@ fn is_toast(h: HWND) -> bool {
     true
 }
 unsafe extern "system" fn on_toast(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || !is_toast(h) || !(banners_on() || avisos_na_ilha()) {
+    if obj != OBJID_WINDOW.0 || h.0.is_null() || !is_toast(h) || !(banners_on() || avisos_na_ilha() || banner_sempre()) {
         return;
+    }
+    // a posição do toast também no processo dele: o gancho geral de posição sai no modo jogo, e o Windows às vezes só
+    // põe a janela reaproveitada do toast de volta na tela, sem "mostrar" de novo
+    static POS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !POS.swap(true, Ordering::Relaxed) {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let _ = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_toast), pid, 0, WINEVENT_OUTOFCONTEXT);
     }
     let mut r = RECT::default();
     let _ = GetWindowRect(h, &mut r);

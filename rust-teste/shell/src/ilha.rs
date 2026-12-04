@@ -8331,7 +8331,9 @@ pub fn set_fullscreen(locked: bool) {
 /// a notificação na Ilha (no lugar do banner do canto); false = a Ilha está desligada
 pub fn notificacao(app: &str, titulo: &str, texto: &str) -> bool {
     let st = s();
-    if st.wnd.0.is_null() || !st.on || !st.notes_on || st.full {
+    // a ilha não vai aparecer (escondida por um vídeo/app em tela cheia no monitor dela): devolve false e a notificação
+    // segue para o banner do canto, em vez de se perder
+    if st.wnd.0.is_null() || !st.on || !st.notes_on || st.full || (!st.shown && full_on_primary()) {
         return false;
     }
     let title = if titulo.is_empty() { app.to_string() } else { titulo.to_string() };

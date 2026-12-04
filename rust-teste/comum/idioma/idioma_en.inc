@@ -497,3 +497,5 @@
 { L"Ele aparece com o ponteiro perto dele, com uma notificação, o volume ou o Caps Lock.", L"It appears when the pointer gets close, with a notification, the volume or Caps Lock." },
 { L"Win+E abre Este Computador", L"Win+E opens This PC" },
 { L"Dock nos Monitores", L"Dock on Displays" },
+{ L"Também mostrar o banner no canto", L"Also show the banner in the corner" },
+{ L"A notificação aparece na ilha e no banner do canto, também por cima de vídeos em tela cheia.", L"The notification appears in the island and in the corner banner, also over full-screen videos." },
