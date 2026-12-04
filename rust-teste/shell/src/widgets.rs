@@ -664,6 +664,17 @@ unsafe fn face(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, cx: f32, cy: f32
     dc.FillEllipse(&ell(pt(cx, cy), r * 0.017, r * 0.017), br);
 }
 // ---------------------------------------------------------------- relógio mundial
+/// widget.relogio.digital / widget.mundial.digital = 1: números no lugar dos ponteiros (menu do widget > Digital)
+fn digital(id: &str) -> bool {
+    shell::setting(&format!("widget.{id}.digital"), "0") == "1"
+}
+/// cidades que o menu do Relógio Mundial oferece, por região (nome em português, traduzido por tr; fuso do Windows)
+const REGIOES: [(&str, &[(&str, &str)]); 4] = [
+    ("Américas", &[("Anchorage", "Alaskan Standard Time"), ("Bogotá", "SA Pacific Standard Time"), ("Buenos Aires", "Argentina Standard Time"), ("Chicago", "Central Standard Time"), ("Cidade do México", "Central Standard Time (Mexico)"), ("Cupertino", "Pacific Standard Time"), ("Denver", "Mountain Standard Time"), ("Honolulu", "Hawaiian Standard Time"), ("Lima", "SA Pacific Standard Time"), ("Los Angeles", "Pacific Standard Time"), ("Montreal", "Eastern Standard Time"), ("Nova York", "Eastern Standard Time"), ("Santiago", "Pacific SA Standard Time"), ("São Paulo", "E. South America Standard Time"), ("Toronto", "Eastern Standard Time"), ("Vancouver", "Pacific Standard Time")]),
+    ("Europa", &[("Amsterdã", "W. Europe Standard Time"), ("Atenas", "GTB Standard Time"), ("Berlim", "W. Europe Standard Time"), ("Bruxelas", "Romance Standard Time"), ("Genebra", "W. Europe Standard Time"), ("Istambul", "Turkey Standard Time"), ("Kiev", "FLE Standard Time"), ("Lisboa", "GMT Standard Time"), ("Londres", "GMT Standard Time"), ("Madri", "Romance Standard Time"), ("Moscou", "Russian Standard Time"), ("Paris", "Romance Standard Time"), ("Reykjavík", "Greenwich Standard Time"), ("Roma", "W. Europe Standard Time"), ("Varsóvia", "Central European Standard Time")]),
+    ("África e Oriente Médio", &[("Abidjan", "Greenwich Standard Time"), ("Argel", "W. Central Africa Standard Time"), ("Cairo", "Egypt Standard Time"), ("Casablanca", "Morocco Standard Time"), ("Dakar", "Greenwich Standard Time"), ("Dubai", "Arabian Standard Time"), ("Joanesburgo", "South Africa Standard Time"), ("Lagos", "W. Central Africa Standard Time"), ("Nairóbi", "E. Africa Standard Time"), ("Riad", "Arab Standard Time"), ("Tel Aviv", "Israel Standard Time"), ("Teerã", "Iran Standard Time"), ("Tunes", "W. Central Africa Standard Time")]),
+    ("Ásia e Oceania", &[("Auckland", "New Zealand Standard Time"), ("Bangcoc", "SE Asia Standard Time"), ("Carachi", "Pakistan Standard Time"), ("Hong Kong", "China Standard Time"), ("Jacarta", "SE Asia Standard Time"), ("Manila", "Singapore Standard Time"), ("Mumbai", "India Standard Time"), ("Nova Délhi", "India Standard Time"), ("Pequim", "China Standard Time"), ("Perth", "W. Australia Standard Time"), ("Seul", "Korea Standard Time"), ("Singapura", "Singapore Standard Time"), ("Sydney", "AUS Eastern Standard Time"), ("Tóquio", "Tokyo Standard Time"), ("Xangai", "China Standard Time")]),
+];
 struct CityTz {
     name: String,
     tz: String,
@@ -718,7 +729,15 @@ unsafe fn world_one(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, cy_: &CityT
     } else {
         (if night { c(0.23, 0.23, 0.24, 1.0) } else { WHITE }, if night { WHITE } else { c(0.0, 0.0, 0.0, 1.0) })
     };
-    face(dc, br, st, cx, cy, r, fc, ink, r * 0.26, false, &t);
+    if digital("mundial") {
+        // a hora em números, num cartão claro de dia e escuro à noite
+        let (hw, hh) = (r * 0.98, r * 0.62);
+        br.SetColor(&fc);
+        dc.FillRoundedRectangle(&rr(rf(cx - hw, cy - hh, cx + hw, cy + hh), r * 0.22, r * 0.22), br);
+        txt(dc, br, &format!("{}:{:02}", t.wHour, t.wMinute), r * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - hw, cy - hh, cx + hw, cy + hh), ink, true);
+    } else {
+        face(dc, br, st, cx, cy, r, fc, ink, r * 0.26, false, &t);
+    }
     let y = cy + r + 6.0;
     txt(dc, br, &tr(&cy_.name), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - colw / 2.0, y, cx + colw / 2.0, y + 18.0), WHITE, false);
     let diff = minutes(&t) - minutes(local);
@@ -832,8 +851,28 @@ unsafe fn paint_weather(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
 }
 // ---------------------------------------------------------------- relógio
 /// pequeno: o mostrador; grande: o mostrador maior; médio: o mostrador à esquerda e a hora e a data à direita
+/// relógio digital: a hora em números grandes, os segundos menores ao lado e o dia e a data embaixo
+unsafe fn paint_clock_digital(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool, t: &SYSTEMTIME) {
+    let (tx, sub) = if dark { (WHITE, c(1.0, 1.0, 1.0, 0.6)) } else { (c(0.0, 0.0, 0.0, 0.85), c(0.0, 0.0, 0.0, 0.5)) };
+    let big = if h > SMALL + 1.0 { 120.0 } else if w_ > SMALL + 1.0 { 84.0 } else { 50.0 };
+    let hm = format!("{}:{:02}", t.wHour, t.wMinute);
+    let ss = format!("{:02}", t.wSecond);
+    let (w_hm, w_ss) = (width(&hm, big, DWRITE_FONT_WEIGHT_SEMI_BOLD), width(&ss, big * 0.36, DWRITE_FONT_WEIGHT_MEDIUM));
+    let x = (w_ - w_hm - w_ss - big * 0.08) / 2.0;
+    let cy = h / 2.0 - big * 0.22;
+    txt(dc, br, &hm, big, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(x, cy - big * 0.7, w_, cy + big * 0.7), tx, true);
+    txt(dc, br, &ss, big * 0.36, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(x + w_hm + big * 0.08, cy - big * 0.05, w_, cy + big * 0.45), ORANGE, true);
+    let dia = format!("{} {}", idioma::cap(&idioma::day_name(t.wDayOfWeek as i32, 0)), idioma::date(t, 1));
+    let fs = if big > 60.0 { 17.0 } else { 13.0 };
+    let y = cy + big * 0.55;
+    txt(dc, br, &dia, fs, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(8.0, y, w_ - 8.0, y + fs * 1.6), sub, false);
+}
 unsafe fn paint_clock(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, w_: f32, h: f32, dark: bool) {
     let t = GetLocalTime();
+    if digital("relogio") {
+        paint_clock_digital(dc, br, w_, h, dark, &t);
+        return;
+    }
     let (fc, ink) = if dark { (c(0.07, 0.07, 0.08, 0.92), WHITE) } else { (WHITE, c(0.0, 0.0, 0.0, 1.0)) };
     if h > SMALL + 1.0 {
         face(dc, br, st, w_ / 2.0, h / 2.0, 160.0, fc, ink, 40.0, true, &t);
@@ -1409,6 +1448,28 @@ fn menu(wd: Option<usize>, p: POINT) {
         if st.w[i].kind == Kind::Weather || st.w[i].kind == Kind::Sun {
             items.push(ctxmenu::Item::new(tr("Editar Local…"), 3));
         }
+        // Relógio e Relógio Mundial: ponteiros ou números; no Mundial, as quatro cidades (cada uma num submenu por região)
+        if st.w[i].kind == Kind::Clock || st.w[i].kind == Kind::World {
+            items.push(ctxmenu::Item::new(tr("Digital"), 4).checked(digital(st.w[i].id)));
+        }
+        if st.w[i].kind == Kind::World {
+            let cs = cities();
+            for slot in 0..4usize {
+                let mut label = format!("{} {}", tr("Cidade"), slot + 1);
+                if let Some(c_) = cs.get(slot) {
+                    label += &format!(" : {}", tr(&c_.name));
+                }
+                let sub: Vec<ctxmenu::Item> = REGIOES
+                    .iter()
+                    .enumerate()
+                    .map(|(r, (reg, lista))| {
+                        let cid: Vec<ctxmenu::Item> = lista.iter().enumerate().map(|(k, (nome, _))| ctxmenu::Item::new(tr(nome), 1000 + slot as i32 * 1000 + (r * 100 + k) as i32).checked(cs.get(slot).map(|x| x.name == *nome).unwrap_or(false))).collect();
+                        ctxmenu::Item::new(tr(reg), 0).sub(cid)
+                    })
+                    .collect();
+                items.push(ctxmenu::Item::new(label, 0).sub(sub));
+            }
+        }
         for (k, (nome, t)) in [("Pequeno", 'p'), ("Médio", 'm'), ("Grande", 'g')].iter().enumerate() {
             if !tem_tamanho(st.w[i].kind, *t) {
                 continue;
@@ -1435,6 +1496,28 @@ fn menu(wd: Option<usize>, p: POINT) {
         let _ = ShowWindow(st.menu_owner, SW_HIDE);
         id
     };
+    if id == 4 && wd.is_some() {
+        let i = wd.unwrap();
+        let k = format!("widget.{}.digital", st.w[i].id);
+        shell::set_setting(&k, if digital(st.w[i].id) { "0" } else { "1" });
+        paint(i);
+        return;
+    }
+    if (1000..5000).contains(&id) && wd.is_some() {
+        // Relógio Mundial: troca a cidade do lugar `slot`
+        let (slot, r, k) = ((id / 1000 - 1) as usize, (id % 1000 / 100) as usize, (id % 100) as usize);
+        if let Some((nome, tz)) = REGIOES.get(r).and_then(|(_, l)| l.get(k)) {
+            let mut cs = cities();
+            while cs.len() <= slot {
+                cs.push(cs.last().map(|x| CityTz { name: x.name.clone(), tz: x.tz.clone() }).unwrap_or(CityTz { name: "Paris".into(), tz: "Romance Standard Time".into() }));
+            }
+            cs[slot] = CityTz { name: (*nome).into(), tz: (*tz).into() };
+            let v: Vec<String> = cs.iter().map(|x| format!("{}|{}", x.name, x.tz)).collect();
+            shell::set_setting("relogioCidades", &v.join(";"));
+            paint(wd.unwrap());
+        }
+        return;
+    }
     if id == 3 {
         let exe = format!("{}\\{}", shell::dir(), comum::nomes::EXE_WEATHER);
         shell::abrir(Some("open"), &exe, "--meu-local", &shell::dir(), SW_SHOWNORMAL);
