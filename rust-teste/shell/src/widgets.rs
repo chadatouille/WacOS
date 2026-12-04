@@ -18,7 +18,8 @@ use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
 use comum::windows::Win32::Graphics::Gdi::*;
-use comum::windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+use comum::windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime, GetTickCount64};
+use comum::windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use comum::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use comum::windows::Win32::System::Time::*;
 use comum::windows::Win32::UI::Accessibility::*;
@@ -57,6 +58,7 @@ enum Kind {
     Clock,
     Calendar,
     Sun,
+    Battery,
 }
 struct Widget {
     kind: Kind,
@@ -888,6 +890,252 @@ unsafe fn paint_clock(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, w_: f32, 
     txt(dc, br, &idioma::cap(&idioma::day_name(t.wDayOfWeek as i32, 0)), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 6.0, 98.0, w_ - 12.0, 116.0), sub, false);
     txt(dc, br, &idioma::date(&t, 1), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 6.0, 116.0, w_ - 12.0, 134.0), sub, false);
 }
+
+// ---------------------------------------------------------------- baterias
+// Widget Baterias, como o do Mac: o nível de cada aparelho, lido numa thread a cada 60 s (só com o widget ligado):
+//  - o Bluetooth do Windows (a lista que a Central de Controle já lê, PR #178) e a bateria do PC;
+//  - o BatteryHub (github.com/ferloom/Wireless-Device-Battery-Monitor, GPL-3.0), se o batteryhub-json.exe estiver na
+//    pasta do WacOS ou na do BatteryHub: só é executado, nada do código dele vem para cá;
+//  - o iPhone pelo serviço da Apple (iphone.rs), no cabo ou com "Sincronizar via Wi-Fi".
+#[derive(Clone)]
+struct Bat {
+    name: String,
+    kind: String,
+    pct: i32,
+    charging: bool,
+}
+static BATS: Mutex<(Vec<Bat>, bool)> = Mutex::new((Vec::new(), false)); // (lista, já leu uma vez)
+fn battery_hub_exe() -> Option<String> {
+    let a = format!("{}\\batteryhub-json.exe", shell::dir());
+    if std::path::Path::new(&a).exists() {
+        return Some(a);
+    }
+    let b = format!("{}\\Programs\\BatteryHub\\Taskbar\\batteryhub-json.exe", std::env::var("LOCALAPPDATA").ok()?);
+    std::path::Path::new(&b).exists().then_some(b)
+}
+/// roda o programa escondido e devolve a saída; desiste em 25 s
+fn run_capture(exe: &str) -> String {
+    use std::os::windows::process::CommandExt;
+    let dir = std::path::Path::new(exe).parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    let Ok(mut ch) = std::process::Command::new(exe).current_dir(dir).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000 | 0x0000_4000).spawn() else { return String::new() };
+    let mut out = ch.stdout.take();
+    let leitor = std::thread::spawn(move || {
+        let mut s_ = String::new();
+        if let Some(o) = out.as_mut() {
+            let _ = std::io::Read::read_to_string(o, &mut s_);
+        }
+        s_
+    });
+    let t0 = std::time::Instant::now();
+    loop {
+        if let Ok(Some(_)) = ch.try_wait() {
+            break;
+        }
+        if t0.elapsed().as_secs() > 25 {
+            let _ = ch.kill();
+            log!("baterias: batteryhub-json demorou demais");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    leitor.join().unwrap_or_default()
+}
+/// a lista do batteryhub-json: [{"name":"...","kind":"mouse","percent":80,"charging":false,"connected":true,...},...]
+fn parse_battery_hub(j: &str) -> Vec<Bat> {
+    let mut out = Vec::new();
+    for obj in j.split('{').skip(1) {
+        let obj = obj.split('}').next().unwrap_or("");
+        let campo = |k: &str| -> Option<String> {
+            let p = obj.find(&format!("\"{k}\""))?;
+            let r = obj[p + k.len() + 2..].trim_start().strip_prefix(':')?.trim_start();
+            if let Some(r) = r.strip_prefix('"') {
+                let e = r.find('"')?;
+                Some(r[..e].to_string())
+            } else {
+                Some(r.split([',', '}']).next().unwrap_or("").trim().to_string())
+            }
+        };
+        let name = campo("name").unwrap_or_default();
+        let pct: i32 = campo("percent").and_then(|v| v.parse().ok()).unwrap_or(-1);
+        let connected = campo("connected").map(|v| v == "true").unwrap_or(true);
+        let asleep = campo("asleep").map(|v| v == "true").unwrap_or(false);
+        if !name.is_empty() && (0..=100).contains(&pct) && (connected || asleep) {
+            out.push(Bat { name, kind: campo("kind").unwrap_or_default(), pct, charging: campo("charging").map(|v| v == "true").unwrap_or(false) });
+        }
+    }
+    out
+}
+fn battery_thread() {
+    let mut ultimo_iphone: Vec<(Bat, u64)> = Vec::new();
+    let mut last_n = usize::MAX;
+    loop {
+        let on = shell::setting("widget.baterias.on", "0") == "1";
+        if on {
+            // o Bluetooth: a Central relê (na interface) e a lista fica pronta logo depois
+            shell::na_interface(Box::new(crate::central::refresh_bluetooth_batteries));
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let mut list: Vec<Bat> = crate::central::bluetooth_batteries().into_iter().map(|d| Bat { name: d.name, kind: "headset".into(), pct: d.battery, charging: false }).collect();
+            let mut ps = SYSTEM_POWER_STATUS::default();
+            if unsafe { GetSystemPowerStatus(&mut ps) }.is_ok() && ps.BatteryFlag & 128 == 0 && ps.BatteryFlag != 255 && ps.BatteryLifePercent <= 100 {
+                list.insert(0, Bat { name: tr("Este PC"), kind: "pc".into(), pct: ps.BatteryLifePercent as i32, charging: ps.ACLineStatus == 1 && ps.BatteryLifePercent < 100 });
+            }
+            let exe = battery_hub_exe();
+            if let Some(exe) = &exe {
+                for h in parse_battery_hub(&run_capture(exe)) {
+                    // o mesmo aparelho visto pelo Windows e pelo BatteryHub: fica o do BatteryHub (sabe se carrega)
+                    let hn = h.name.to_lowercase();
+                    list.retain(|b| b.kind == "pc" || !(hn.contains(&b.name.to_lowercase()) || b.name.to_lowercase().contains(&hn)));
+                    list.push(h);
+                }
+            }
+            // iPhone: no Wi-Fi ele some quando dorme; o último nível lido continua na lista por até 6 horas, com a idade
+            let agora = unsafe { GetTickCount64() };
+            for ip in crate::iphone::ler() {
+                ultimo_iphone.retain(|(b, _)| b.name != ip.nome);
+                ultimo_iphone.push((Bat { name: ip.nome, kind: "phone".into(), pct: ip.pct, charging: ip.carregando }, agora));
+            }
+            ultimo_iphone.retain(|(_, t0)| agora - t0 <= 6 * 3600 * 1000);
+            for (b, t0) in &ultimo_iphone {
+                let nm = b.name.to_lowercase();
+                list.retain(|x| x.kind == "pc" || !x.name.to_lowercase().contains(&nm)); // o mesmo iPhone pelo Bluetooth
+                let mut b = b.clone();
+                let min = (agora - t0) / 60000;
+                if min >= 3 {
+                    b.name += &if min < 60 { format!(" · {min} min") } else { format!(" · {} h", min / 60) };
+                }
+                list.push(b);
+            }
+            if list.len() != last_n {
+                last_n = list.len();
+                log!("baterias: {} aparelhos (BatteryHub {})", list.len(), if exe.is_some() { "ok" } else { "não encontrado" });
+            }
+            *BATS.lock().unwrap() = (list, true);
+            shell::na_interface(Box::new(|| {
+                for i in 0..s().w.len() {
+                    if s().w[i].kind == Kind::Battery && s().w[i].on {
+                        paint(i);
+                    }
+                }
+            }));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(if on { 57 } else { 5 }));
+    }
+}
+/// glifos da Segoe Fluent Icons por tipo de aparelho
+fn bat_glyph(k: &str) -> char {
+    match k {
+        "mouse" => '\u{E962}',
+        "keyboard" => '\u{E765}',
+        "gamepad" => '\u{E7FC}',
+        "phone" => '\u{E8EA}',
+        "pc" => '\u{E7F8}',
+        _ => '\u{E7F6}',
+    }
+}
+unsafe fn glyph(dc: &Dc, br: &Br, g: char, size: f32, r: RectF, cl: Cor) {
+    let tf = cjk::format(ui::dw(), "Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, size, "").or_else(|| cjk::format(ui::dw(), "Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, size, ""));
+    let Some(tf) = tf else { return };
+    let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    br.SetColor(&cl);
+    dc.DrawText(&w(&g.to_string()), &tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+}
+/// cor do nível: verde carregando, vermelho até 10 %, laranja até 20 %, senão a do texto
+fn bat_color(b: &Bat, dark: bool) -> Cor {
+    if b.charging {
+        c(0.20, 0.84, 0.29, 1.0)
+    } else if b.pct <= 10 {
+        RED
+    } else if b.pct <= 20 {
+        ORANGE
+    } else if dark {
+        WHITE
+    } else {
+        c(0.0, 0.0, 0.0, 0.8)
+    }
+}
+unsafe fn paint_battery(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, w_: f32, h: f32, dark: bool) {
+    let (list, ok) = BATS.lock().unwrap().clone();
+    if !dark {
+        br.SetColor(&WHITE);
+        dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, w_, h), widget_radius(), widget_radius()), br);
+    }
+    let ink = if dark { WHITE } else { c(0.0, 0.0, 0.0, 0.85) };
+    let sub = if dark { c(1.0, 1.0, 1.0, 0.55) } else { c(0.0, 0.0, 0.0, 0.45) };
+    let track = if dark { c(1.0, 1.0, 1.0, 0.16) } else { c(0.0, 0.0, 0.0, 0.10) };
+    if list.is_empty() {
+        glyph(dc, br, '\u{EBA7}', 30.0, rf(0.0, h / 2.0 - 44.0, w_, h / 2.0 - 4.0), sub);
+        txt(dc, br, &tr(if ok { "Nenhum aparelho" } else { "Procurando…" }), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(8.0, h / 2.0, w_ - 8.0, h / 2.0 + 20.0), sub, false);
+        return;
+    }
+    if w_ < SMALL + 1.0 {
+        // pequeno: até quatro anéis, dois por linha (um só: o anel grande com o nome)
+        let n = list.len().min(4);
+        let cw = if n == 1 { w_ } else { w_ / 2.0 };
+        let ch = if n <= 2 { h } else { h / 2.0 };
+        let r = if n == 1 { 40.0 } else { 24.0 };
+        let espessura = if n == 1 { 6.0 } else { 4.0 };
+        for (i, b) in list.iter().take(n).enumerate() {
+            let cx = if n == 1 { w_ / 2.0 } else { cw * (i % 2) as f32 + cw / 2.0 };
+            let cy = if n == 1 { h / 2.0 - 12.0 } else if n == 2 { h / 2.0 - 10.0 } else { ch * (i / 2) as f32 + ch / 2.0 - 6.0 };
+            br.SetColor(&track);
+            dc.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: r, radiusY: r }, br, espessura, None);
+            if b.pct > 0 {
+                if let Ok(f) = dc.GetFactory() {
+                    if let Ok(arc) = f.CreatePathGeometry() {
+                        if let Ok(sk) = arc.Open() {
+                            // o arco do nível, de cima, no sentido do relógio
+                            let a = 2.0 * PI * b.pct.min(99) as f32 / 100.0;
+                            sk.BeginFigure(D2D_POINT_2F { x: cx, y: cy - r }, D2D1_FIGURE_BEGIN_HOLLOW);
+                            sk.AddArc(&D2D1_ARC_SEGMENT {
+                                point: D2D_POINT_2F { x: cx + r * a.sin(), y: cy - r * a.cos() },
+                                size: D2D_SIZE_F { width: r, height: r },
+                                rotationAngle: 0.0,
+                                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                arcSize: if a > PI { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                            });
+                            sk.EndFigure(D2D1_FIGURE_END_OPEN);
+                            let _ = sk.Close();
+                            let cl = bat_color(b, dark);
+                            br.SetColor(&if cl.r > 0.9 && cl.g > 0.9 { c(0.20, 0.84, 0.29, 1.0) } else { cl });
+                            dc.DrawGeometry(&arc, br, espessura, st);
+                        }
+                    }
+                }
+            }
+            glyph(dc, br, bat_glyph(&b.kind), if n == 1 { 26.0 } else { 16.0 }, rf(cx - r, cy - r, cx + r, cy + r), ink);
+            let ty = cy + r + if n == 1 { 6.0 } else { 3.0 };
+            txt(dc, br, &format!("{}%", b.pct), if n == 1 { 18.0 } else { 12.0 }, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - cw / 2.0, ty, cx + cw / 2.0, ty + if n == 1 { 22.0 } else { 15.0 }), bat_color(b, dark), false);
+            if n == 1 {
+                txt(dc, br, &b.name, 11.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, rf(8.0, ty + 22.0, w_ - 8.0, ty + 38.0), sub, false);
+            }
+        }
+        return;
+    }
+    // médio e grande: a lista com o nome, a barra e o número (4 linhas no médio, 8 no grande)
+    let max_rows = if h > SMALL + 1.0 { 8 } else { 4 };
+    let pad = 14.0;
+    let row_h = (h - 2.0 * pad) / max_rows as f32;
+    for (i, b) in list.iter().take(max_rows).enumerate() {
+        let y = pad + row_h * i as f32;
+        glyph(dc, br, bat_glyph(&b.kind), 17.0, rf(14.0, y, 40.0, y + row_h), ink);
+        let pw = 52.0;
+        txt(dc, br, &b.name, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(48.0, y + 2.0, w_ - pw - 16.0, y + row_h * 0.58), ink, false);
+        if b.charging {
+            glyph(dc, br, '\u{E945}', 11.0, rf(w_ - pw - 14.0, y + 2.0, w_ - pw + 2.0, y + row_h * 0.58), bat_color(b, dark));
+        }
+        txt(dc, br, &format!("{}%", b.pct), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, rf(w_ - pw - 14.0, y + 2.0, w_ - 16.0, y + row_h * 0.58), bat_color(b, dark), false);
+        let (by, bl, br2) = (y + row_h * 0.70, 48.0, w_ - 16.0);
+        br.SetColor(&track);
+        dc.FillRoundedRectangle(&rr(rf(bl, by, br2, by + 4.0), 2.0, 2.0), br);
+        let mut cl = bat_color(b, dark);
+        if !b.charging && b.pct > 20 {
+            cl = if dark { c(1.0, 1.0, 1.0, 0.75) } else { c(0.0, 0.0, 0.0, 0.45) };
+        }
+        br.SetColor(&cl);
+        dc.FillRoundedRectangle(&rr(rf(bl, by, bl + ((br2 - bl) * b.pct as f32 / 100.0).max(4.0), by + 4.0), 2.0, 2.0), br);
+    }
+}
 // ---------------------------------------------------------------- calendário
 unsafe fn paint_calendar(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
     if !dark {
@@ -1034,6 +1282,7 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
         Kind::Clock => paint_clock(dc, &br, caps, w_, h, dark),
         Kind::Calendar => paint_calendar(dc, &br, w_, h, dark),
         Kind::Sun => paint_sun(dc, &br, caps, w_, h, dark),
+        Kind::Battery => paint_battery(dc, &br, caps, w_, h, dark),
     }
     if liquid::on() {
         liquid::rim(&dc.cast().unwrap(), rf(0.0, 0.0, w_, h), widget_radius(), dark, 0.9, 1.0, -1.0, -1.0); // Tahoe: contorno especular
@@ -1233,6 +1482,7 @@ fn default_cell(k: Kind) -> (i32, i32) {
         Kind::Clock => (1, 1),
         Kind::Calendar => (0, 1),
         Kind::Sun => (2, 1),
+        Kind::Battery => (0, 2),
     }
 }
 fn move_win(i: usize, x: i32, y: i32) {
@@ -1388,10 +1638,18 @@ fn tem_tamanho(k: Kind, t: char) -> bool {
     !(k == Kind::Sun && t == 'g')
 }
 fn tamanho_padrao(k: Kind) -> char {
-    if k == Kind::Weather || k == Kind::World {
+    if k == Kind::Weather || k == Kind::World || k == Kind::Battery {
         'm'
     } else {
         'p'
+    }
+}
+/// o widget Baterias começa desligado (Editar Widgets liga)
+fn ligado_padrao(k: Kind) -> &'static str {
+    if k == Kind::Battery {
+        "0"
+    } else {
+        "1"
     }
 }
 fn aplica_tamanho(i: usize, mut t: char) {
@@ -1426,6 +1684,7 @@ fn click(i: usize) {
             format!("https://www.google.com/search?q=tempo+{}", city()).replace(' ', "+")
         }
         Kind::Clock | Kind::World => "ms-clock:".into(),
+        Kind::Battery => "ms-settings:bluetooth".into(), // os aparelhos no Windows
         Kind::Calendar => {
             // o app Calendário do WacOS (o "outlookcal:" dá erro sem o Outlook; PR #262)
             let app = format!("{}\\{}", shell::dir(), comum::nomes::EXE_CALENDAR);
@@ -1785,7 +2044,7 @@ pub fn settings_changed() {
         if st.w[i].wnd.0.is_null() {
             continue;
         }
-        let want = shell::setting(&format!("widget.{}.on", st.w[i].id), "1") != "0";
+        let want = shell::setting(&format!("widget.{}.on", st.w[i].id), ligado_padrao(st.w[i].kind)) != "0";
         if want != st.w[i].on {
             show(i, want);
         }
@@ -1797,6 +2056,7 @@ fn lista() -> Vec<Widget> {
         Widget::new(Kind::Clock, "relogio", "Relógio", SMALL, SMALL),
         Widget::new(Kind::Calendar, "calendario", "Calendário", SMALL, SMALL),
         Widget::new(Kind::World, "mundial", "Relógio Mundial", MEDIUM, SMALL),
+        Widget::new(Kind::Battery, "baterias", "Baterias", MEDIUM, SMALL),
         Widget::new(Kind::Sun, "sol", "Nascer do Sol", SMALL, SMALL),
     ]
 }
@@ -1855,7 +2115,7 @@ pub fn create(hi: HINSTANCE) -> bool {
         if let Some(ch) = t.chars().next() {
             aplica_tamanho(i, ch);
         }
-        show(i, shell::setting(&format!("widget.{}.on", st.w[i].id), "1") != "0");
+        show(i, shell::setting(&format!("widget.{}.on", st.w[i].id), ligado_padrao(st.w[i].kind)) != "0");
     }
     unsafe {
         SetTimer(st.timer, 1, 1000, None);
@@ -1864,6 +2124,7 @@ pub fn create(hi: HINSTANCE) -> bool {
     }
     settings_changed(); // guarda o lugar atual do tempo
     fetch();
+    std::thread::spawn(battery_thread); // só lê com o widget Baterias ligado
     log!("widgets: {} na mesa (tempo de {})", st.w.len(), city());
     true
 }
@@ -1895,7 +2156,7 @@ pub fn foto(tela_w: f32, tela_h: f32, barra_h: f32, dock_h: f32, todos: bool) {
         if let Some(ch) = t.chars().next() {
             aplica_tamanho(i, ch);
         }
-        st.w[i].on = todos || shell::setting(&format!("widget.{}.on", st.w[i].id), "1") != "0"; // todos: mesmo os desligados
+        st.w[i].on = todos || shell::setting(&format!("widget.{}.on", st.w[i].id), ligado_padrao(st.w[i].kind)) != "0"; // todos: mesmo os desligados
         if st.w[i].on {
             position(i, false, false);
         }

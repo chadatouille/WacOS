@@ -33,6 +33,7 @@ features = [
     "Win32_NetworkManagement_NetManagement",
     "Win32_Graphics_Printing",
     "Win32_Security_Authentication_Identity",
+    "Win32_Security_Credentials", # SecHandle: o TLS do SChannel (iphone.rs)
     "Win32_Security_Authorization",
     "Foundation",
     "Foundation_Collections",

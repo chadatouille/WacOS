@@ -327,3 +327,7 @@
 { L"Xangai", L"Shanghai" },
 { L"Bogotá", L"Bogota" },
 { L"São Paulo", L"São Paulo" },
+{ L"Baterias", L"Batteries" },
+{ L"Nenhum aparelho", L"Aucun appareil" },
+{ L"Procurando…", L"Recherche…" },
+{ L"Este PC", L"Ce PC" },

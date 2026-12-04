@@ -522,3 +522,7 @@
 { L"Xangai", L"Shanghai" },
 { L"Bogotá", L"Bogotá" },
 { L"São Paulo", L"São Paulo" },
+{ L"Baterias", L"Batteries" },
+{ L"Nenhum aparelho", L"No devices" },
+{ L"Procurando…", L"Searching…" },
+{ L"Este PC", L"This PC" },
