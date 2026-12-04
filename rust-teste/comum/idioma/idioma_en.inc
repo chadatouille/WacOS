@@ -484,3 +484,5 @@
 { L"Esc cancela", L"Esc cancels" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"Click a shortcut and press the new keys (Esc cancels). The chosen shortcut takes priority over the built-in WacOS shortcuts and the apps." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Show bar when the Dock is hidden" },
+{ L"Mostrar os contadores dos apps", L"Show app counters" },
+{ L"O número de mensagens que o app mostra na barra de tarefas do Windows (WhatsApp, Telegram e outros).", L"The number of messages the app shows on the Windows taskbar (WhatsApp, Telegram and others)." },

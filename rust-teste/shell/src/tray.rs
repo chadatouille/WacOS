@@ -235,6 +235,10 @@ fn on_notify(msg: u32, n: &NotifyIconData32) -> bool {
     if let Some(f) = &s().changed {
         f();
     }
+    // o texto do ícone pode trazer o contador do app ("Telegram Desktop (7532)"): o badge do Dock acompanha (selos.rs)
+    if m == NIM_DELETE || ((m == NIM_ADD || m == NIM_MODIFY) && n.flags & NIF_TIP.0 != 0) {
+        crate::dock::badges_changed();
+    }
     crate::ilha::privacidade_mudou();
     true
 }

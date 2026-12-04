@@ -48,6 +48,7 @@ mod ponteiro;
 mod principal;
 mod progresso;
 mod quicklook;
+mod selos; // contadores dos apps no Dock, os da barra de tarefas do Windows (dock_contadores)
 mod tray;
 mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod anim;

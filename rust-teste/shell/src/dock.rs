@@ -1730,7 +1730,42 @@ fn badge_count(a: &App) -> i32 {
             (!name.is_empty() && app == name) || a.id == format!("aumid:{au}") || (stem.len() >= 4 && (app == stem || au.contains(&stem)))
         })
         .count() as i32;
-    title.max(toasts)
+    title.max(toasts).max(sistema_count(a))
+}
+/// O número do próprio app, como na barra de tarefas do Windows (selos.rs): o badge dos apps do pacote (WhatsApp) e o
+/// número no texto do ícone da bandeja do mesmo .exe (Telegram). Ajuste dock_contadores=1 liga (desligado por padrão).
+fn sistema_count(a: &App) -> i32 {
+    if shell::setting("dock_contadores", "0") != "1" {
+        return 0;
+    }
+    let mut n = 0;
+    if let Some(au) = a.id.strip_prefix("aumid:") {
+        n = crate::selos::do_app(au);
+    }
+    if !a.exe.is_empty() && !a.exe.contains("\\windowsapps\\") {
+        static EXE: Global<Option<HashMap<isize, String>>> = Global::new(None);
+        let cache = EXE.get().get_or_insert_with(HashMap::new);
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        for t in crate::tray::icons() {
+            if t.hidden || t.tip.is_empty() {
+                continue;
+            }
+            let exe = cache
+                .entry(t.hwnd.0 as isize)
+                .or_insert_with(|| {
+                    let mut pid = 0u32;
+                    unsafe { GetWindowThreadProcessId(t.hwnd, Some(&mut pid)) };
+                    apps::exe_of_pid(pid).to_lowercase()
+                })
+                .clone();
+            if exe == a.exe {
+                n = n.max(crate::selos::do_texto(&t.tip));
+            }
+        }
+    }
+    n
 }
 // Issue #357: o ícone do Calendário mostra o dia de hoje, como no Mac (o PNG do pacote traz uma data fixa). Por cima
 // do corpo do ícone (80% do desenho do pacote): o fundo branco, o dia da semana em vermelho e o número grande.

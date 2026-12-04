@@ -46,7 +46,7 @@ Push-Location $aqui
 try {
     $perfil = @()
     if (-not $Debug) { $perfil += '--release' }
-    & cargo build @perfil --workspace
+    & cargo build @perfil --workspace --exclude wacos-ferramentas  # as fontes das ferramentas de teste não estão no repositório
     if ($LASTEXITCODE) { throw 'cargo build (64 bits) falhou' }
     # as DLLs que entram nos programas dos outros: perfil dll (panic = "unwind", o pânico não derruba o programa)
     $pdll = if ($Debug) { @() } else { @('--profile', 'dll') }
@@ -72,7 +72,7 @@ Copy-Item (Join-Path $t32 'DialogoMac.dll') (Join-Path $bin 'DialogoMac32.dll') 
 # ferramentas de teste à parte (não vão para a instalação)
 $ferr = Join-Path $dist 'ferramentas'
 New-Item -ItemType Directory -Force $ferr | Out-Null
-foreach ($n in 'DialogoTeste', 'BandejaTeste', 'MenuTeste', 'perfil', 'svg2png') { Copy-Item (Join-Path $t64 "$n.exe") $ferr -Force }
+foreach ($n in 'DialogoTeste', 'BandejaTeste', 'MenuTeste', 'perfil', 'svg2png') { $f = Join-Path $t64 "$n.exe"; if (Test-Path $f) { Copy-Item $f $ferr -Force } }
 # a carregadora do gancho fica a do C++ (determinística, ver memória dll-janelas-build): só é copiada se existir
 # (num worktree o bin\ fica só no checkout principal: procura nele também)
 $principal = Split-Path (git -C $repo rev-parse --path-format=absolute --git-common-dir) -Parent
