@@ -525,6 +525,16 @@ pub fn ilha_dinamica() -> Page {
             2 => "notificacao",
             _ => "notch",
         })));
+        // no topo ao centro (padrão) ou no canto de baixo à direita (acima da barra de menus quando ela fica embaixo)
+        ilha.push(popup("Posição da ilha", &["No topo, ao centro", "Embaixo, à direita"], || if setting("ilha_posicao", "topo") == "baixo_direita" { 1 } else { 0 }, |i| {
+            set_setting("ilha_posicao", if i == 1 { "baixo_direita" } else { "topo" })
+        }));
+        // a ilha inteira maior (100 a 250 %): textos, ícones e notificações junto, para ser notada no canto da tela
+        ilha.push(slider("Escala da ilha", 100.0, 250.0, || num("ilha_escala", "100"), set_num2("ilha_escala"), "Normal", "Muito grande"));
+        if setting("ilha_estilo", "notch") == "notch" || setting("ilha_posicao", "topo") == "baixo_direita" {
+            ilha.push(toggle("Notch maior", is1("ilha_grande", "0"), flag_set_rb("ilha_grande"), ""));
+            ilha.push(toggle("Esconder o notch até o ponteiro chegar perto", is1("ilha_auto_ocultar", "0"), flag_set_rb("ilha_auto_ocultar"), "Ele aparece com o ponteiro perto dele, com uma notificação, o volume ou o Caps Lock."));
+        }
         // o tamanho da ilha aberta (pedido de 01/12/2026): a de sempre ou o painel do assistente, como o app do vídeo
         ilha.push(popup("Tamanho ao abrir", &["Normal", "Grande (painel com barra lateral)"], || if setting("ilha_tamanho", "normal") == "grande" { 1 } else { 0 }, |i| {
             set_setting("ilha_tamanho", if i == 1 { "grande" } else { "normal" })

@@ -215,6 +215,37 @@ const PILL_H: f32 = 22.0;
 const OPEN_W: f32 = 300.0;
 const BODY_H: f32 = 106.0;
 const NOTCH_W: f32 = 184.0;
+/// Opções do notch vindas do C++ (reload lê): ilha_auto_ocultar (escondido até o ponteiro chegar perto), ilha_grande
+/// (notch maior), ilha_posicao=baixo_direita (no canto de baixo à direita) e ilha_escala (100 a 250 %: a ilha inteira maior)
+struct Extra {
+    auto: bool,
+    near: bool,
+    grande: bool,
+    canto: bool,
+    escala: f32,
+}
+static EXTRA: Global<Extra> = Global::new(Extra { auto: false, near: false, grande: false, canto: false, escala: 1.0 });
+fn ex() -> &'static mut Extra {
+    EXTRA.get()
+}
+const TM_NEAR: usize = 147; // ilha_auto_ocultar: o ponteiro chegou perto do notch?
+const CANTO_M: f32 = 14.0; // folga da pílula até a borda da janela (sombra)
+fn notch_w() -> f32 {
+    if ex().grande { 250.0 } else { NOTCH_W }
+}
+fn notch_h() -> f32 {
+    if ex().grande { s().bar_pt + 8.0 } else { s().bar_pt }
+}
+fn auto_ocultar() -> bool {
+    ex().auto && (s().style == Style::Notch || ex().canto)
+}
+/// a caixa de w × h: no topo ao centro (padrão) ou no canto de baixo à direita da janela (ilha_posicao=baixo_direita)
+fn ancora(w: f32, h: f32, top: f32) -> RectF {
+    if ex().canto {
+        return rf(wmax() - CANTO_M - w, hmax() - CANTO_M - h, wmax() - CANTO_M, hmax() - CANTO_M);
+    }
+    rf((wmax() - w) / 2.0, top, (wmax() + w) / 2.0, top + h)
+}
 const WING_ACT: f32 = 12.0;
 const WING_HUD: f32 = 18.0;
 const CLIP_MAX: usize = 20;
@@ -603,7 +634,7 @@ fn sc() -> f32 {
     if s().foto.is_some() {
         ui::foto_scale()
     } else {
-        ui::scale(s().wnd)
+        ui::scale(s().wnd) * ex().escala
     }
 }
 
@@ -1563,7 +1594,7 @@ fn shows_media() -> bool {
     st.m.has && (st.m.playing || st.pause_hold)
 }
 fn notch() -> bool {
-    s().style == Style::Notch
+    s().style == Style::Notch && !ex().canto
 }
 /// cabeçalho das abas (no notch, a própria altura da barra)
 fn head_h() -> f32 {
@@ -1602,6 +1633,9 @@ fn want() -> Mode {
         Mode::Hud
     } else if st.open_on {
         Mode::Open
+    } else if auto_ocultar() && !ex().near && !st.hover_in && !st.drag_in && st.priv_ == 0 {
+        // auto-ocultar: fora um aviso, o Caps Lock/volume (HUD) ou a câmera/microfone, só aparece com o ponteiro perto
+        Mode::Hidden
     } else if shows_media() {
         Mode::Media
     } else if st.t_run {
@@ -1651,31 +1685,33 @@ fn size_of(m: Mode) -> Size {
         };
     }
     if notch() {
-        let h = st.bar_pt;
+        let h = notch_h();
+        let nw = notch_w();
         if liquid::leopard() {
             // o HUD do 10.5 pendurado reto da barra, cantos de painel 6/10
             return match m {
-                Mode::Idle => sz(NOTCH_W + pv, h, 0.0, 6.0),
-                Mode::Media | Mode::Timer => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 0.0, 6.0),
-                Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 0.0, 6.0),
+                Mode::Idle => sz(nw + pv, h, 0.0, 6.0),
+                Mode::Media | Mode::Timer => sz(nw + 2.0 * WING_ACT + pv, h, 0.0, 6.0),
+                Mode::Hud => sz(nw + 2.0 * WING_HUD, h, 0.0, 6.0),
                 Mode::Peek => sz(320.0, h + 50.0, 0.0, 10.0),
                 Mode::Open => sz(OPEN_W, h + BODY_H + letra_h(), 0.0, 10.0),
-                Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 0.0, 4.0),
+                Mode::Hidden | Mode::Ia => sz(nw * 0.7, h * 0.5, 0.0, 4.0),
             };
         }
         return match m {
-            Mode::Idle => sz(NOTCH_W + pv, h, 6.0, 9.0),
-            Mode::Media | Mode::Timer => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 6.0, 9.0),
-            Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 6.0, 9.0),
+            Mode::Idle => sz(nw + pv, h, 6.0, 9.0),
+            Mode::Media | Mode::Timer => sz(nw + 2.0 * WING_ACT + pv, h, 6.0, 9.0),
+            Mode::Hud => sz(nw + 2.0 * WING_HUD, h, 6.0, 9.0),
             Mode::Peek => sz(320.0 + 24.0, h + 50.0, 12.0, 20.0),
             Mode::Open => sz(OPEN_W + 38.0, h + BODY_H + letra_h(), 19.0, 24.0), // com as orelhas (19 em cima, 24 embaixo)
-            Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 4.0, 6.0),
+            Mode::Hidden | Mode::Ia => sz(nw * 0.7, h * 0.5, 4.0, 6.0),
         };
     }
     match m {
-        Mode::Idle => sz(112.0 + pv, PILL_H, 11.0, 11.0),
-        Mode::Media | Mode::Timer => sz(150.0 + pv, PILL_H, 11.0, 11.0),
-        Mode::Hud => sz(176.0, PILL_H, 11.0, 11.0),
+        // no canto, "Notch maior" alarga a pílula
+        Mode::Idle => sz(if ex().canto && ex().grande { 160.0 } else { 112.0 } + pv, PILL_H, 11.0, 11.0),
+        Mode::Media | Mode::Timer => sz(if ex().canto && ex().grande { 200.0 } else { 150.0 } + pv, PILL_H, 11.0, 11.0),
+        Mode::Hud => sz(if ex().canto && ex().grande { 220.0 } else { 176.0 }, PILL_H, 11.0, 11.0),
         Mode::Peek => sz(320.0, 54.0, 20.0, 20.0),
         Mode::Open => {
             let r = if liquid::golden() {
@@ -1745,10 +1781,22 @@ fn place() {
         let _ = GetMonitorInfoW(mon, &mut mi);
         let mb = menubar::hwnd();
         let k = if mb.0.is_null() { 1.0 } else { GetDpiForWindow(mb) as f32 / 96.0 };
-        st.bar_pt = (menubar::height_on(mon) as f32 / k).max(18.0);
+        st.bar_pt = (menubar::height_on(mon) as f32 / k).max(18.0); // a altura da barra sem a escala da ilha
+        let k = k * ex().escala;
         let (w, h) = ((wmax() * k).round() as i32, (hmax() * k).round() as i32);
-        let x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - w) / 2;
-        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, mi.rcMonitor.top, w, h, SWP_NOACTIVATE | if st.shown { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOREDRAW });
+        let mut x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - w) / 2;
+        let mut y = mi.rcMonitor.top;
+        if ex().canto {
+            // canto de baixo à direita da área de trabalho (acima da barra de menus se ela estiver embaixo)
+            let mut a = mi.rcWork;
+            let rb = menubar::reserved_bottom(mon);
+            if rb > 0 {
+                a.bottom = a.bottom.min(mi.rcMonitor.bottom - rb);
+            }
+            x = a.right - w;
+            y = a.bottom - h;
+        }
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | if st.shown { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOREDRAW });
     }
 }
 fn start_frames() {
@@ -2856,8 +2904,7 @@ unsafe fn draw_priv_dot(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: R
 /// caixa do conteúdo: tamanho final do modo, centrada no topo da janela
 fn box_of(m: Mode) -> RectF {
     let z = size_of(m);
-    let top = top_off();
-    rf((wmax() - z.w) / 2.0, top, (wmax() + z.w) / 2.0, top + z.h)
+    ancora(z.w, z.h, top_off())
 }
 fn theme_now() -> Theme {
     if liquid::leopard() {
@@ -6225,7 +6272,7 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
     let inset = if notch() { size_of(m).rt } else { 0.0 }; // no notch, as orelhas ficam fora do corpo
     b.left += inset;
     b.right -= inset;
-    let closed_h = if notch() { st.bar_pt } else { PILL_H };
+    let closed_h = if notch() { notch_h() } else { PILL_H };
     let cy = b.top + closed_h / 2.0;
     let wing_l = b.left + if notch() { 6.0 } else { 4.0 };
     let wing_r = b.right - if notch() { 8.0 } else { 7.0 } - if st.priv_ != 0 { 18.0 } else { 0.0 };
@@ -6450,8 +6497,8 @@ fn outline(p: RectF, rb: f32) -> Option<ID2D1PathGeometry> {
 }
 fn shape_rect() -> RectF {
     let st = s();
-    let (w, h, top) = (st.w.x.max(1.0), st.h.x.max(1.0), top_off());
-    rf((wmax() - w) / 2.0, top, (wmax() + w) / 2.0, top + h)
+    let (w, h) = (st.w.x.max(1.0), st.h.x.max(1.0));
+    ancora(w, h, top_off())
 }
 fn set_region() {
     let st = s();
@@ -7399,6 +7446,35 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                         }
                     }
                 }
+                TM_NEAR => {
+                    // a zona do notch (monitor principal, no topo, um pouco maior que ele), ou a janela no canto
+                    if !auto_ocultar() {
+                        let _ = KillTimer(h, TM_NEAR);
+                        ex().near = false;
+                    } else {
+                        let mut p = POINT::default();
+                        if GetCursorPos(&mut p).is_ok() {
+                            let perto = if ex().canto {
+                                let mut wr = RECT::default();
+                                let _ = GetWindowRect(h, &mut wr);
+                                p.x >= wr.left && p.x < wr.right && p.y >= wr.top && p.y < wr.bottom
+                            } else {
+                                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                                let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+                                let mb = menubar::hwnd();
+                                let k = if mb.0.is_null() { 1.0 } else { GetDpiForWindow(mb) as f32 / 96.0 } * ex().escala;
+                                let cx = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+                                let half = ((notch_w() / 2.0 + 60.0) * k).round() as i32;
+                                let alto = ((notch_h() + 18.0) * k).round() as i32;
+                                p.x >= cx - half && p.x <= cx + half && p.y >= mi.rcMonitor.top && p.y < mi.rcMonitor.top + alto
+                            };
+                            if perto != ex().near {
+                                ex().near = perto;
+                                update();
+                            }
+                        }
+                    }
+                }
                 TM_TEMPOFF => {
                     let _ = KillTimer(h, TM_TEMPOFF);
                     if st.temp && !st.open_on && !st.drag_in && !st.hover_in {
@@ -8068,6 +8144,34 @@ pub fn reload() {
     st.vol_on = shell::setting("ilha_volume", "1") != "0";
     st.copy_on = shell::setting("ilha_copiado", "1") != "0";
     st.hover_open = shell::setting("ilha_passar", "1") != "0";
+    {
+        let e = ex();
+        e.auto = shell::setting("ilha_auto_ocultar", "0") == "1";
+        e.grande = shell::setting("ilha_grande", "0") == "1";
+        let canto = shell::setting("ilha_posicao", "topo") == "baixo_direita";
+        let escala = shell::setting("ilha_escala", "100").parse::<f32>().unwrap_or(100.0).clamp(100.0, 250.0) / 100.0;
+        if (canto != e.canto || (escala - e.escala).abs() > 0.001) && st.shown {
+            // mudou de lugar ou de tamanho: some e volta já no novo
+            unsafe {
+                let _ = ShowWindow(st.wnd, SW_HIDE);
+            }
+            st.shown = false;
+            st.rgn = RECT::default();
+            st.mode = Mode::Hidden;
+        }
+        e.canto = canto;
+        e.escala = escala;
+        if st.foto.is_none() {
+            unsafe {
+                if e.auto && (ns == Style::Notch || e.canto) {
+                    SetTimer(st.wnd, TM_NEAR, 100, None); // 10 vezes/s: só lê a posição do ponteiro
+                } else {
+                    let _ = KillTimer(st.wnd, TM_NEAR);
+                    e.near = false;
+                }
+            }
+        }
+    }
     let th = theme_now();
     if th != st.theme || st.fonts.is_none() {
         st.theme = th;
